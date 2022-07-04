@@ -16,14 +16,16 @@
 //
 
 #include "PrepareForOptPass.hpp"
+#include "MapAnnotationAnalysis.hpp"
 
 #include <cstdlib>
 #include <llvm/ADT/StringRef.h>
 #include <llvm/ADT/StringSet.h>
 #include <llvm/Demangle/Demangle.h>
-#include <llvm/Support/Debug.h>
-
-#define DEBUG_TYPE "prepare-for-opt"
+#include <llvm/IR/Constants.h>
+#include <llvm/IR/Function.h>
+#include <llvm/IR/Instruction.h>
+#include <llvm/IR/Module.h>
 
 using namespace llvm;
 
@@ -62,5 +64,6 @@ static void demangleFunctionNames(Module &M) {
 PreservedAnalyses PrepareForOptPass::run(Module &M,
                                          ModuleAnalysisManager &MAM) {
     demangleFunctionNames(M);
+    auto &Annotations = MAM.getResult<MapAnnotationAnalysis>(M).Annotations;
     return PreservedAnalyses::none();
 }
