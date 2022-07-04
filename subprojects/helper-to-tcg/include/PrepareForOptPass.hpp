@@ -27,7 +27,6 @@
 
 class PrepareForOptPass : public llvm::PassInfoMixin<PrepareForOptPass> {
 public:
-    PrepareForOptPass() {}
     llvm::PreservedAnalyses run(llvm::Module &M,
                                 llvm::ModuleAnalysisManager &MAM);
 };

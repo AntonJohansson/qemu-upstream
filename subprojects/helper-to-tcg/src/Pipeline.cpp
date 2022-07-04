@@ -16,6 +16,7 @@
 //
 
 #include "LlvmCompat.hpp"
+#include "MapAnnotationAnalysis.hpp"
 #include "PrepareForOptPass.hpp"
 
 #include <llvm/Analysis/AliasAnalysis.h>
@@ -152,6 +153,8 @@ int main(int argc, char **argv) {
                 return compat::makeTTI<TcgTTI>(TM, F);
             });
     });
+
+    MAM.registerPass([] { return MapAnnotationAnalysis(); });
 
     // Register other default LLVM Analyses
     PB.registerFunctionAnalyses(FAM);
