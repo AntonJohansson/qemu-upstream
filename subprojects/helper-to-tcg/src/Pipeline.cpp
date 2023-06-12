@@ -150,6 +150,12 @@ cl::opt<uint32_t> MaxVectorInstructions(
     cl::desc("Maximum number of vector instructions an emitted function may have"),
     cl::init(0), cl::cat(Cat));
 
+// Options for MapTemporaries
+cl::opt<uint32_t>
+    GuestPtrSize("guest-ptr-size",
+                 cl::desc("Pointer size of the guest architecture"),
+                 cl::init(32), cl::cat(Cat));
+
 // Define a TargetTransformInfo (TTI) subclass, this allows for overriding
 // common per-llvm-target information expected by other LLVM passes, such
 // as the width of the largest scalar/vector registers.  Needed for consistent
