@@ -99,6 +99,7 @@ llvm::Error propagateConstantExpressions(CEmitter &C, const llvm::Function &F,
 // Defined in MapTemporaries.cpp
 llvm::Error allocateTemporaries(const llvm::Function &F,
                                 const LinearBlocks &Blocks,
+                                const AnnotationMapTy &AnnotationMap,
                                 const DebugInfoMapTy &DebugInfo, CEmitter &C,
                                 const TcgGlobalMapTy &TcgGlobal,
                                 TempAllocationData &TAD);
