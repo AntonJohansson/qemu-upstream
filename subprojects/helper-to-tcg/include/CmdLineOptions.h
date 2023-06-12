@@ -28,3 +28,5 @@ extern llvm::cl::opt<std::string> TcgGlobalMappingsName;
 extern llvm::cl::opt<std::string> UserPCRelBranchFunc;
 extern llvm::cl::opt<std::string> UserPCRelBranchFallthroughFunc;
 extern llvm::cl::opt<std::string> UserPCRelBranchConditionalFunc;
+// Options for TcgTempAllocation
+extern llvm::cl::opt<uint32_t> GuestPtrSize;
