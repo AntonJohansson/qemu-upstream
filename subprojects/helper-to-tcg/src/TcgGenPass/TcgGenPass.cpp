@@ -158,6 +158,15 @@ translateFunction(Module &M, FunctionAnalysisManager &FAM, Function *F,
             Err) {
             return Err;
         }
+
+        // Make a backward pass over the IR and assign temporary `TcgV`s to
+        // non-constant expressions, attempt to reuse created temporaries.
+        // Mapped temporaries are stored in `TempAllocationData`.
+        if (auto Err = allocateTemporaries(*F, Blocks, Annotations, DebugInfo,
+                                           CE, TcgGlobals, TAD);
+            Err) {
+            return Err;
+        }
     }
 
     SmallVector<TcgV, 4> CArgs;
