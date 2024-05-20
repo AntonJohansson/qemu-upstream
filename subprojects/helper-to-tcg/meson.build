@@ -43,6 +43,7 @@ sources = [
     'pipeline/Pipeline.cpp',
     'passes/llvm-compat.cpp',
     'passes/PrepareForOptPass/PrepareForOptPass.cpp',
+    'passes/PseudoInst.cpp',
 ]
 
 clang = bindir / 'clang'
