@@ -20,6 +20,7 @@
 #include "LlvmCompat.hpp"
 #include "MapAnnotationAnalysis.hpp"
 #include "MapDebugInfoAnalysis.hpp"
+#include "MapTcgGlobalAnalysis.hpp"
 #include "PrepareForOptPass.hpp"
 #include "PrepareForTcgPass.hpp"
 #include "VectorLayout.hpp"
@@ -56,6 +57,7 @@
 using namespace llvm;
 
 cl::OptionCategory CatPipeline("Pipeline Options");
+cl::OptionCategory CatQemu("QEMU Integration Options");
 cl::OptionCategory CatVector("Vector Layout Options");
 
 cl::opt<std::string>
@@ -140,7 +142,7 @@ class TcgTTI : public BasicTTIImplBase<TcgTTI> {
 
 int main(int argc, char **argv) {
     InitLLVM X(argc, argv);
-    cl::HideUnrelatedOptions({&CatPipeline, &CatVector});
+    cl::HideUnrelatedOptions({&CatPipeline, &CatQemu, &CatVector});
 
     InitializeAllTargets();
     InitializeAllTargetMCs();
@@ -210,6 +212,7 @@ int main(int argc, char **argv) {
 
     MAM.registerPass([] { return MapAnnotationAnalysis(); });
     MAM.registerPass([] { return MapDebugInfoAnalysis(); });
+    MAM.registerPass([] { return MapTcgGlobalAnalysis(); });
 
     // Register other default LLVM Analyses
     PB.registerFunctionAnalyses(FAM);
@@ -232,6 +235,10 @@ int main(int argc, char **argv) {
         MPM.addPass(createModuleToFunctionPassAdaptor(std::move(FPM)));
     }
 
+    // Force the TCG global mapping pass to run early, even if it's only used
+    // by later passes, as the backing global data may be removed by
+    // optimizations.
+    MPM.addPass(RequireAnalysisPass<MapTcgGlobalAnalysis, Module>());
     MPM.addPass(PrepareForOptPass());
     // Capture names after SROA and culling, before optimization can discard
     // debug info. The result follows value replacements through the pipeline.

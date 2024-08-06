@@ -21,7 +21,6 @@
 
 class PrepareForTcgPass : public llvm::PassInfoMixin<PrepareForTcgPass> {
 public:
-    PrepareForTcgPass() {}
     llvm::PreservedAnalyses run(llvm::Module &M,
                                 llvm::ModuleAnalysisManager &MAM);
 };
