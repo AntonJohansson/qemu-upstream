@@ -17,6 +17,7 @@
 
 #include "PrepareForTcgPass.hpp"
 #include "MapTcgGlobalAnalysis.hpp"
+#include "TransformGEPs.hpp"
 
 #include <llvm/ADT/SCCIterator.h>
 #include <llvm/ADT/SmallPtrSet.h>
@@ -76,6 +77,9 @@ PreservedAnalyses PrepareForTcgPass::run(Module &M,
         demotePhis(F);
     }
     const auto &Mappings = MAM.getResult<MapTcgGlobalAnalysis>(M);
+    for (Function &F : M) {
+        transformGEPs(M, F, ResultTcgGlobalMap, TypeIndexMap, DebugInfo);
+    }
     // The mapping table is unchanged, and the generated pseudo instructions
     // refer to the type indices assigned by this analysis.
     PreservedAnalyses PA;

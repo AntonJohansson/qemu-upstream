@@ -235,7 +235,7 @@ int main(int argc, char **argv) {
     // easily to TCG.
     //
 
-    MPM.addPass(PrepareForTcgPass());
+    MPM.addPass(PrepareForTcgPass(DebugInfo));
     MPM.addPass(VerifierPass());
     {
         FunctionPassManager FPM;
