@@ -18,13 +18,15 @@
 #pragma once
 
 #include "TcgGlobalMap.h"
+#include "DebugInfo.h"
 #include <llvm/IR/PassManager.h>
 
 class PrepareForTcgPass : public llvm::PassInfoMixin<PrepareForTcgPass> {
     TcgGlobalMap &ResultTcgGlobalMap;
+    const DebugInfoMapTy &DebugInfo;
 public:
-    PrepareForTcgPass(TcgGlobalMap &ResultTcgGlobalMap)
-        : ResultTcgGlobalMap(ResultTcgGlobalMap)
+    PrepareForTcgPass(TcgGlobalMap &ResultTcgGlobalMap, const DebugInfoMapTy &DebugInfo)
+        : ResultTcgGlobalMap(ResultTcgGlobalMap), DebugInfo(DebugInfo)
     {
     }
     llvm::PreservedAnalyses run(llvm::Module &M,
