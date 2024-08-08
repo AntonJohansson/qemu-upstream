@@ -17,6 +17,7 @@
 
 #include "PrepareForTcgPass.h"
 #include "CmdLineOptions.h"
+#include "TransformGEPs.h"
 #include <llvm/ADT/SCCIterator.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Function.h>
@@ -115,5 +116,8 @@ PreservedAnalyses PrepareForTcgPass::run(Module &M,
         demotePhis(F);
     }
     collectTcgGlobals(M, ResultTcgGlobalMap);
+    for (Function &F : M) {
+        transformGEPs(M, F, ResultTcgGlobalMap, DebugInfo);
+    }
     return PreservedAnalyses::none();
 }
