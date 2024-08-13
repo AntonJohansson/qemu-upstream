@@ -16,6 +16,7 @@
 //
 
 #include "PrepareForTcgPass.h"
+#include "CanonicalizeIR.h"
 #include "CmdLineOptions.h"
 #include "TransformGEPs.h"
 #include <llvm/ADT/SCCIterator.h>
@@ -119,5 +120,6 @@ PreservedAnalyses PrepareForTcgPass::run(Module &M,
     for (Function &F : M) {
         transformGEPs(M, F, ResultTcgGlobalMap, DebugInfo);
     }
+    canonicalizeIR(M, MAM);
     return PreservedAnalyses::none();
 }
