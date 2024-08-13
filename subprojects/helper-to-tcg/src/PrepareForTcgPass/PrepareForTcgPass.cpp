@@ -16,6 +16,7 @@
 //
 
 #include "PrepareForTcgPass.hpp"
+#include "CanonicalizeIR.hpp"
 #include "MapDebugInfoAnalysis.hpp"
 #include "MapTcgGlobalAnalysis.hpp"
 #include "TransformGEPs.hpp"
@@ -82,6 +83,7 @@ PreservedAnalyses PrepareForTcgPass::run(Module &M,
     for (Function &F : M) {
         transformGEPs(M, F, Mappings.Globals, Mappings.TypeIndexMap, DebugInfo);
     }
+    canonicalizeIR(M, MAM, VL);
     // The mapping table is unchanged, and the generated pseudo instructions
     // refer to the type indices assigned by this analysis.
     PreservedAnalyses PA;
