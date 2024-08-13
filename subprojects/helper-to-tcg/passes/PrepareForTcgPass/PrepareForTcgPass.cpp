@@ -18,6 +18,7 @@
 #include "PrepareForTcgPass.h"
 #include "CanonicalizeIR.h"
 #include "CmdLineOptions.h"
+#include "IdentityMap.h"
 #include "TransformGEPs.h"
 #include <llvm/ADT/SCCIterator.h>
 #include <llvm/IR/Constants.h>
@@ -121,5 +122,8 @@ PreservedAnalyses PrepareForTcgPass::run(Module &M,
         transformGEPs(M, F, ResultTcgGlobalMap, DebugInfo);
     }
     canonicalizeIR(M, MAM);
+    for (Function &F : M) {
+        identityMap(M, F);
+    }
     return PreservedAnalyses::none();
 }
