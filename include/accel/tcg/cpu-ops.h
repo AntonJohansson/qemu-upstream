@@ -22,6 +22,7 @@
 #include "exec/vaddr.h"
 #include "accel/tcg/tb-cpu-state.h"
 #include "tcg/tcg-mo.h"
+#include "tcg/tcg.h"
 
 struct TCGCPUOps {
     /**
@@ -103,6 +104,9 @@ struct TCGCPUOps {
 
     /** @mmu_index: Callback for choosing softmmu mmu index */
     int (*mmu_index)(CPUState *cpu, bool ifetch);
+
+    bool (*helper_dispatcher)(void *func, TCGTemp *ret_temp,
+                              int nargs, TCGTemp **args);
 
 #ifdef CONFIG_USER_ONLY
     /**
