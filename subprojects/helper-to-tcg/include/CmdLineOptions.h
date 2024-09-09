@@ -30,3 +30,8 @@ extern llvm::cl::opt<std::string> UserPCRelBranchFallthroughFunc;
 extern llvm::cl::opt<std::string> UserPCRelBranchConditionalFunc;
 // Options for TcgTempAllocation
 extern llvm::cl::opt<uint32_t> GuestPtrSize;
+// Options for TcgEmit
+extern llvm::cl::opt<std::string> MmuIndexFunction;
+extern llvm::cl::opt<std::string> TempVectorBlock;
+extern llvm::cl::opt<uint32_t> MaxVectorInstructions;
+extern llvm::cl::opt<uint32_t> MaxVectorTempBytes;
