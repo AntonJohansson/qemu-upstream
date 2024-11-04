@@ -33,6 +33,8 @@ tags = []  # list of all tags
 overrides = {}  # tags with helper overrides
 idef_parser_enabled = {}  # tags enabled for idef-parser
 helper_to_tcg_enabled = {}  # tags enabled for helper-to-tcg
+helper_to_tcg_manual = {}  # tags enabled for helper-to-tcg, 
+                           # which need to be called manually 
 
 
 def is_sysemu_tag(tag):
@@ -688,6 +690,10 @@ def is_helper_to_tcg_enabled(tag):
     return tag in helper_to_tcg_enabled
 
 
+def is_helper_to_tcg_manual(tag):
+    return tag in helper_to_tcg_manual
+
+
 def is_hvx_insn(tag):
     return "A_CVI" in attribdict[tag]
 
@@ -737,6 +743,13 @@ def read_helper_to_tcg_enabled_file(name):
         helper_to_tcg_enabled = set(lines)
 
 
+def read_helper_to_tcg_manual_file(name):
+    global helper_to_tcg_manual
+    with open(name, "r") as helper_to_tcg_manual_file:
+        lines = helper_to_tcg_manual_file.read().strip().split("\n")
+        helper_to_tcg_manual = set(lines)
+
+
 def is_predicated(tag):
     return "A_CONDEXEC" in attribdict[tag]
 
@@ -760,10 +773,12 @@ def vreg_offset_func(tag):
         return "ctx_future_vreg_off"
 
 class HelperArg:
-    def __init__(self, proto_arg, call_arg, func_arg):
+    def __init__(self, proto_arg, call_arg, func_arg, emit_arg=None):
         self.proto_arg = proto_arg
         self.call_arg = call_arg
         self.func_arg = func_arg
+        # Arguments passed to helper-to-tcg emit_*() functions
+        self.emit_arg = call_arg if emit_arg is None else emit_arg
 
 class Register:
     def __init__(self, regtype, regid):
@@ -782,7 +797,8 @@ class Register:
         return HelperArg(
             self.helper_proto_type(),
             self.reg_tcg(),
-            f"{self.helper_arg_type()} {self.helper_arg_name()}"
+            f"{self.helper_arg_type()} {self.helper_arg_name()}",
+            self.hvx_off() if self.is_hvx_reg() else None,
         )
 
 
@@ -2152,6 +2168,10 @@ def helper_ret_type(tag, regs):
     return return_type
 
 
+def const_arg(proto, value, func_arg):
+    return HelperArg(proto, f"tcg_constant_tl({value})", func_arg, value)
+
+
 def helper_args(tag, regs, imms):
     args = []
     # Used to ensure immediates are passed translated as immediates by
@@ -2195,39 +2215,39 @@ def helper_args(tag, regs, imms):
     ## Pass the immediates
     for immlett, bits, immshift in imms:
         imm_indices.append(len(args))
-        args.append(HelperArg(
+        args.append(const_arg(
             "s32",
-            f"tcg_constant_tl({imm_name(immlett)})",
+            imm_name(immlett),
             f"int32_t {imm_name(immlett)}"
         ))
 
     ## Other stuff the helper might need
     if need_pkt_has_multi_cof(tag):
         imm_indices.append(len(args))
-        args.append(HelperArg(
+        args.append(const_arg(
             "i32",
-            "tcg_constant_tl(ctx->pkt.pkt_has_multi_cof)",
+            "ctx->pkt.pkt_has_multi_cof",
             "uint32_t pkt_has_multi_cof"
         ))
     if need_pkt_need_commit(tag):
         imm_indices.append(len(args))
-        args.append(HelperArg(
+        args.append(const_arg(
             "i32",
-            "tcg_constant_tl(ctx->need_commit)",
+            "ctx->need_commit",
             "uint32_t pkt_need_commit"
         ))
     if need_PC(tag):
         imm_indices.append(len(args))
-        args.append(HelperArg(
+        args.append(const_arg(
             "i32",
-            "tcg_constant_tl(ctx->pkt.pc)",
+            "ctx->pkt.pc",
             "target_ulong PC"
         ))
     if need_next_PC(tag):
         imm_indices.append(len(args))
-        args.append(HelperArg(
+        args.append(const_arg(
             "i32",
-            "tcg_constant_tl(ctx->next_PC)",
+            "ctx->next_PC",
             "target_ulong next_PC"
         ))
     if need_p0(tag):
@@ -2258,9 +2278,9 @@ def helper_args(tag, regs, imms):
         ))
     if need_part1(tag):
         imm_indices.append(len(args))
-        args.append(HelperArg(
+        args.append(const_arg(
             "i32",
-            "tcg_constant_tl(insn->part1)"
+            "insn->part1"
             "uint32_t part1"
         ))
     return args, imm_indices, vec_indices
@@ -2276,6 +2296,11 @@ def parse_common_args(desc):
     parser.add_argument("out", help="output file")
     parser.add_argument("--idef-parser",
                         help="file of instructions translated by idef-parser")
+    parser.add_argument("--helper-to-tcg",
+                        help="file of instructions translated by helper-to-tcg")
+    parser.add_argument("--helper-to-tcg-manual",
+                        help="file of instructions translated by helper-to-tcg"
+                             ", which need to be called manually")
     args = parser.parse_args()
     read_semantics_file(args.semantics)
     read_overrides_file(args.overrides)
@@ -2284,6 +2309,10 @@ def parse_common_args(desc):
     read_overrides_file(args.overrides_hmx)
     if args.idef_parser:
         read_idef_parser_enabled_file(args.idef_parser)
+    if args.helper_to_tcg:
+        read_helper_to_tcg_enabled_file(args.helper_to_tcg)
+    if args.helper_to_tcg_manual:
+        read_helper_to_tcg_manual_file(args.helper_to_tcg_manual)
     calculate_attribs()
     init_registers()
     return args
