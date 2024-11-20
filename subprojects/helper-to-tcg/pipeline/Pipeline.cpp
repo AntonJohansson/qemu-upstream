@@ -19,6 +19,7 @@
 #include "llvm-compat.h"
 #include "PrepareForOptPass.h"
 #include "PrepareForTcgPass.h"
+#include "backend/TcgGenPass.h"
 
 #if LLVM_VERSION_MAJOR == 15
 #include <llvm/ADT/Triple.h>
@@ -43,6 +44,7 @@
 #include <llvm/Support/InitLLVM.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/TargetSelect.h>
+#include <llvm/Support/ToolOutputFile.h>
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/Transforms/Scalar/DCE.h>
 #include <llvm/Transforms/Scalar/SROA.h>
@@ -118,6 +120,50 @@ cl::opt<uint32_t> MaxVectorInstructions(
     "max-vector-instructions",
     cl::desc("Maximum number of vector instructions an emitted function may have"),
     cl::init(0), cl::cat(Cat));
+
+// Options for TcgGenPass
+cl::opt<std::string> OutputSourceFile("output-source",
+                                      cl::desc("output .c file"),
+                                      cl::init("helper-to-tcg-emitted.c"),
+                                      cl::cat(Cat));
+
+cl::opt<std::string> OutputHeaderFile("output-header",
+                                      cl::desc("output .h file"),
+                                      cl::init("helper-to-tcg-emitted.h"),
+                                      cl::cat(Cat));
+
+cl::opt<std::string>
+    OutputEnabledFile("output-enabled",
+                      cl::desc("output list of parsed functions"),
+                      cl::init("helper-to-tcg-enabled"), cl::cat(Cat));
+
+cl::opt<std::string> OutputLogFile("output-log", cl::desc("output log file"),
+                                   cl::init("helper-to-tcg-log"), cl::cat(Cat));
+
+cl::opt<bool>
+    ErrorOnTranslationFailure("error-on-translation-failure",
+                              cl::desc("Abort translation on first failure"),
+                              cl::init(false), cl::cat(Cat));
+
+cl::opt<bool>
+    StaticOutput("static-output",
+                cl::desc("Statically define output functions"),
+                cl::init(false), cl::cat(Cat));
+
+cl::opt<bool>
+    OutputDispatcher("output-dispatcher",
+                cl::desc("Outputs a dispatcher mapping helper calls to generated code"),
+                cl::init(false), cl::cat(Cat));
+
+cl::opt<bool>
+    AllowDeclCall("allow-decl-call",
+                cl::desc("Forward calls to declared functions to output"),
+                cl::init(false), cl::cat(Cat));
+
+cl::opt<bool>
+    ForwardContext("forward-context",
+                cl::desc("Pass a DisasContext struct to all translated functions and calls"),
+                cl::init(false), cl::cat(Cat));
 
 // Define a TargetTransformInfo (TTI) subclass, this allows for overriding
 // common per-llvm-target information expected by other LLVM passes, such
@@ -265,6 +311,30 @@ int main(int argc, char **argv) {
         FPM.addPass(DCEPass());
         MPM.addPass(createModuleToFunctionPassAdaptor(std::move(FPM)));
     }
+
+    //
+    // Finally we run a backend pass that converts from LLVM IR to TCG,
+    // and emits the final code.
+    //
+
+    std::error_code EC;
+    ToolOutputFile OutSource(OutputSourceFile, EC, compat::OpenFlags);
+    ToolOutputFile OutHeader(OutputHeaderFile, EC, compat::OpenFlags);
+    ToolOutputFile OutEnabled(OutputEnabledFile, EC, compat::OpenFlags);
+    ToolOutputFile OutLog(OutputLogFile, EC, compat::OpenFlags);
+    assert(!EC);
+
+    MPM.addPass(TcgGenPass(OutSource.os(), OutHeader.os(), OutEnabled.os(),
+                           OutLog.os(), OutputHeaderFile,
+                           Annotations, DebugInfo,
+                           TcgGlobals));
+
+    MPM.run(*M.get(), MAM);
+
+    OutSource.keep();
+    OutHeader.keep();
+    OutEnabled.keep();
+    OutLog.keep();
 
     return 0;
 }
