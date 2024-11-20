@@ -54,6 +54,7 @@ sources = [
     'src/TcgGenPass/MapConstantExpressions.cpp',
     'src/TcgGenPass/MapTemporaries.cpp',
     'src/TcgGenPass/MapTcgOperations.cpp',
+    'src/TcgGenPass/TcgGenPass.cpp',
 ]
 
 clang = bindir / 'clang'
