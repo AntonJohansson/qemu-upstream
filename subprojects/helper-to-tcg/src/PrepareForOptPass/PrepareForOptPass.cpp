@@ -30,6 +30,7 @@
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Instruction.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Module.h>
 
 using namespace llvm;
@@ -148,10 +149,58 @@ static void purgeUnusedFunctions(Module &M, AnnotationMapTy &Annotations) {
     }
 }
 
+struct RetAddrReplaceInfo {
+    User *Parent;
+    unsigned OpIndex;
+    Type *Ty;
+};
+
+static void replaceRetaddrWithUndef(Module &M) {
+    // Replace uses of llvm.returnaddress with undef, and let optimizations
+    // remove it.  In helper functions, llvm.returnaddress usually comes from
+    // GETPC() which is needed to correctly recover execution after e.g. a
+    // faulting load, and has no equivalent in tinycode.
+    SmallVector<RetAddrReplaceInfo, 24> UsesToReplace;
+    // Since LLVM 23 llvm.returnaddress is overloaded on the returned pointer,
+    // look for all definitions.
+    for (Function &Retaddr : M) {
+        if (Retaddr.getIntrinsicID() != Intrinsic::returnaddress) {
+            continue;
+        }
+        // Loop over all calls to llvm.returnaddress
+        for (auto *CallUser : Retaddr.users()) {
+            auto *Call = dyn_cast<CallInst>(CallUser);
+            if (!Call) {
+                continue;
+            }
+            for (auto *PtrToIntUser : Call->users()) {
+                auto *Cast = dyn_cast<PtrToIntInst>(PtrToIntUser);
+                if (!Cast) {
+                    continue;
+                }
+                for (Use &U : Cast->uses()) {
+                    UsesToReplace.push_back({
+                        .Parent = U.getUser(),
+                        .OpIndex = U.getOperandNo(),
+                        .Ty = U->getType(),
+                    });
+                }
+            }
+        }
+    }
+
+    // Defer replacement to not invalidate iterators
+    for (RetAddrReplaceInfo &RI : UsesToReplace) {
+        auto *Undef = UndefValue::get(RI.Ty);
+        RI.Parent->setOperand(RI.OpIndex, Undef);
+    }
+}
+
 PreservedAnalyses PrepareForOptPass::run(Module &M,
                                          ModuleAnalysisManager &MAM) {
     demangleFunctionNames(M);
     auto &Annotations = MAM.getResult<MapAnnotationAnalysis>(M).Annotations;
     purgeUnusedFunctions(M, Annotations);
+    replaceRetaddrWithUndef(M);
     return PreservedAnalyses::none();
 }
