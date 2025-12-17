@@ -695,7 +695,7 @@ void hexagon_cpu_do_interrupt(CPUState *cs)
     BQL_LOCK_GUARD();
 
     qemu_log_mask(CPU_LOG_INT,
-                  "\t%s: event 0x%" PRIx32 ":%s, cause 0x" TARGET_FMT_lx
+                  "\t%s: event 0x%" PRIx32 ":%s, cause 0x%" PRIx32
                   "(%" PRId32 ")\n",
                   __func__, cs->exception_index,
                   event_name[cs->exception_index], env->cause_code,
