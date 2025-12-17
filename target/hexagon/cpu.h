@@ -97,7 +97,7 @@ typedef struct {
 } MemLog;
 
 typedef struct {
-    target_ulong va;
+    uint32_t va;
     int size;
     DECLARE_BITMAP(mask, MAX_VEC_SIZE_BYTES) QEMU_ALIGNED(16);
     MMVector data QEMU_ALIGNED(16);

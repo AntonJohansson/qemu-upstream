@@ -19,7 +19,7 @@
 #include "cpu.h"
 #include "mmvec/system_ext_mmvec.h"
 
-void mem_gather_store(CPUHexagonState *env, target_ulong vaddr, int slot)
+void mem_gather_store(CPUHexagonState *env, uint32_t vaddr, int slot)
 {
     size_t size = sizeof(MMVector);
 
