@@ -140,8 +140,8 @@ typedef struct CPUArchState {
     uint32_t threadId;
     hex_lock_state_t tlb_lock_state;
     hex_lock_state_t k0_lock_state;
-    target_ulong tlb_lock_count;
-    target_ulong k0_lock_count;
+    uint32_t tlb_lock_count;
+    uint32_t k0_lock_count;
     CPUHexagonTLBContext *hex_tlb;
     GList *dir_list;
 #endif
