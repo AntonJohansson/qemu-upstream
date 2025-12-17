@@ -52,7 +52,7 @@
 /* Exceptions processing helpers */
 G_NORETURN
 void do_raise_exception(CPUHexagonState *env, uint32_t exception,
-                        target_ulong PC, uintptr_t retaddr)
+                        uint32_t PC, uintptr_t retaddr)
 {
     CPUState *cs = env_cpu(env);
 #ifdef CONFIG_USER_ONLY

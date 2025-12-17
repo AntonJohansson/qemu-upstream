@@ -868,7 +868,7 @@ void hexagon_cpu_do_interrupt(CPUState *cs)
 }
 
 void register_trap_exception(CPUHexagonState *env, int traptype, int imm,
-                             target_ulong PC)
+                             uint32_t PC)
 {
     CPUState *cs = env_cpu(env);
 

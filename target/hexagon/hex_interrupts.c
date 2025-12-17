@@ -114,7 +114,7 @@ static uint32_t get_prio(CPUHexagonState *env)
                      reg_field_info[STID_PRIO].width);
 }
 
-static void set_elr(CPUHexagonState *env, target_ulong val)
+static void set_elr(CPUHexagonState *env, uint32_t val)
 {
     arch_set_system_reg(env, HEX_SREG_ELR, val);
 }
@@ -233,7 +233,7 @@ bool hex_check_interrupts(CPUHexagonState *env)
     for (int i = 0; i < max_ints; i++) {
         if (!get_iad_bit(env, i) && get_ipend_bit(env, i)) {
             qemu_log_mask(CPU_LOG_INT,
-                          "%s: thread[" TARGET_FMT_ld "] pc = 0x" TARGET_FMT_lx " found int %d\n", __func__,
+                          "%s: thread[" TARGET_FMT_ld "] pc = 0x%" PRIx32 " found int %d\n", __func__,
                           env->threadId, env->gpr[HEX_REG_PC], i);
             if (hex_is_qualified_for_int(env, i) &&
                 (!schedcfgen || is_lowest_prio(env, i))) {

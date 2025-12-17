@@ -119,7 +119,7 @@ typedef struct {
 #define VECTOR_TEMPS_MAX            4
 
 typedef struct CPUArchState {
-    target_ulong gpr[TOTAL_PER_THREAD_REGS];
+    uint32_t gpr[TOTAL_PER_THREAD_REGS];
     target_ulong pred[NUM_PREGS];
     target_ulong cause_code;
 

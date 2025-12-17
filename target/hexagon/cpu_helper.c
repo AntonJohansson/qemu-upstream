@@ -567,7 +567,7 @@ void hexagon_start_threads(CPUHexagonState *current_env, uint32_t mask)
  * When we have all threads stopped, the return
  * value to the shell is register 2 from thread 0.
  */
-static target_ulong get_thread0_r2(void)
+static uint32_t get_thread0_r2(void)
 {
     CPUState *cs;
     CPU_FOREACH(cs) {

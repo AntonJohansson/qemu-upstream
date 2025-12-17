@@ -136,12 +136,12 @@ const char * const hexagon_gregnames[] = {
  * stacks at different locations.  This is used to compensate so the diff is
  * cleaner.
  */
-static target_ulong adjust_stack_ptrs(CPUHexagonState *env, target_ulong addr)
+static uint32_t adjust_stack_ptrs(CPUHexagonState *env, uint32_t addr)
 {
     HexagonCPU *cpu = env_archcpu(env);
-    target_ulong stack_adjust = cpu->lldb_stack_adjust;
-    target_ulong stack_start = env->stack_start;
-    target_ulong stack_size = 0x10000;
+    uint32_t stack_adjust = cpu->lldb_stack_adjust;
+    uint32_t stack_start = env->stack_start;
+    uint32_t stack_size = 0x10000;
 
     if (stack_adjust == 0) {
         return addr;
@@ -167,7 +167,7 @@ static target_ulong read_p3_0(CPUHexagonState *env)
 
 static void print_reg(FILE *f, CPUHexagonState *env, int regnum)
 {
-    target_ulong value;
+    uint32_t value;
 
     if (regnum == HEX_REG_P3_0_ALIASED) {
         value = read_p3_0(env);
@@ -436,7 +436,7 @@ static void hexagon_cpu_reset_hold(Object *obj, ResetType type)
 
     memset(env->t_sreg, 0, sizeof(target_ulong) * NUM_SREGS);
     memset(env->greg, 0, sizeof(target_ulong) * NUM_GREGS);
-    memset(env->gpr, 0, sizeof(target_ulong) * TOTAL_PER_THREAD_REGS);
+    memset(env->gpr, 0, sizeof(uint32_t) * TOTAL_PER_THREAD_REGS);
     memset(env->pred, 0, sizeof(target_ulong) * NUM_PREGS);
     memset(env->VRegs, 0, sizeof(MMVector) * NUM_VREGS);
     memset(env->QRegs, 0, sizeof(MMQReg) * NUM_QREGS);

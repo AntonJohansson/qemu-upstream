@@ -1290,6 +1290,15 @@ void hexagon_translate_init(void)
 {
     int i;
 
+    /*
+     * TODO: fields in CPUHexagonState are represented by
+     * fixed-sized integers (uint32_t), whereas in TCG we
+     * use TCGv a lot.  For the time being, we assert
+     * that the sizes match, and might switch over to fixed
+     * size TCG fields at a later date.
+     */
+    g_assert(sizeof(target_ulong) == sizeof(uint32_t));
+
     opcode_init();
 
 #ifndef CONFIG_USER_ONLY

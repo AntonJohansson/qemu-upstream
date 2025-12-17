@@ -40,7 +40,7 @@ extern const char * const hexagon_gregnames[];
 
 void G_NORETURN do_raise_exception(CPUHexagonState *env,
         uint32_t exception,
-        target_ulong PC,
+        uint32_t PC,
         uintptr_t retaddr);
 
 #define hexagon_cpu_mmu_enabled(env) ({ \
