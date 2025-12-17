@@ -131,7 +131,7 @@ typedef struct CPUArchState {
     uint64_t t_cycle_count;
 #ifndef CONFIG_USER_ONLY
     /* Some system registers are per thread and some are global. */
-    target_ulong t_sreg[NUM_SREGS];
+    uint32_t t_sreg[NUM_SREGS];
 
     target_ulong greg[NUM_GREGS];
     target_ulong wait_next_pc;
