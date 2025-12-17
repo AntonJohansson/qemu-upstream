@@ -437,7 +437,7 @@ static void hexagon_cpu_reset_hold(Object *obj, ResetType type)
     memset(env->t_sreg, 0, sizeof(target_ulong) * NUM_SREGS);
     memset(env->greg, 0, sizeof(target_ulong) * NUM_GREGS);
     memset(env->gpr, 0, sizeof(uint32_t) * TOTAL_PER_THREAD_REGS);
-    memset(env->pred, 0, sizeof(target_ulong) * NUM_PREGS);
+    memset(env->pred, 0, sizeof(uint32_t) * NUM_PREGS);
     memset(env->VRegs, 0, sizeof(MMVector) * NUM_VREGS);
     memset(env->QRegs, 0, sizeof(MMQReg) * NUM_QREGS);
     memset(env->vstore_pending, 0, sizeof(target_ulong) * VSTORES_MAX);
