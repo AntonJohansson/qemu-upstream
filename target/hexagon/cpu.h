@@ -137,7 +137,7 @@ typedef struct CPUArchState {
     uint32_t wait_next_pc;
 
     /* This alias of CPUState.cpu_index is used by imported sources: */
-    target_ulong threadId;
+    uint32_t threadId;
     hex_lock_state_t tlb_lock_state;
     hex_lock_state_t k0_lock_state;
     target_ulong tlb_lock_count;

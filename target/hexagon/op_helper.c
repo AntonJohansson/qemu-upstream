@@ -1666,7 +1666,7 @@ uint32_t HELPER(getimask)(CPUHexagonState *env, uint32_t tid)
         if (found_env->threadId == tid) {
             target_ulong imask = arch_get_system_reg(found_env, HEX_SREG_IMASK);
             qemu_log_mask(CPU_LOG_INT,
-                          "%s: tid " TARGET_FMT_lx " imask = 0x%x\n",
+                          "%s: tid %" PRIx32 " imask = 0x%x\n",
                           __func__, env->threadId,
                           (unsigned)GET_FIELD(IMASK_MASK, imask));
             return GET_FIELD(IMASK_MASK, imask);
@@ -1686,7 +1686,7 @@ void HELPER(setimask)(CPUHexagonState *env, uint32_t pred, uint32_t imask)
 
         if (pred == found_env->threadId) {
             SET_SYSTEM_FIELD(found_env, HEX_SREG_IMASK, IMASK_MASK, imask);
-            qemu_log_mask(CPU_LOG_INT, "%s: tid " TARGET_FMT_lx " imask 0x%x\n",
+            qemu_log_mask(CPU_LOG_INT, "%s: tid %" PRIx32 " imask 0x%x\n",
                           __func__, found_env->threadId, imask);
             hex_interrupt_update(env);
             return;
@@ -2015,7 +2015,7 @@ void HELPER(setprio)(CPUHexagonState *env, uint32_t thread, uint32_t prio)
         if (thread == found_env->threadId) {
             SET_SYSTEM_FIELD(found_env, HEX_SREG_STID, STID_PRIO, prio);
             qemu_log_mask(CPU_LOG_INT,
-                          "%s: tid " TARGET_FMT_lx " prio = 0x%x\n",
+                          "%s: tid %" PRIx32 " prio = 0x%x\n",
                           __func__, found_env->threadId, prio);
             resched(env);
             return;

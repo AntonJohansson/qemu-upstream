@@ -233,12 +233,12 @@ bool hex_check_interrupts(CPUHexagonState *env)
     for (int i = 0; i < max_ints; i++) {
         if (!get_iad_bit(env, i) && get_ipend_bit(env, i)) {
             qemu_log_mask(CPU_LOG_INT,
-                          "%s: thread[" TARGET_FMT_ld "] pc = 0x%" PRIx32 " found int %d\n", __func__,
+                          "%s: thread[%" PRId32 "] pc = 0x" TARGET_FMT_lx " found int %d\n", __func__,
                           env->threadId, env->gpr[HEX_REG_PC], i);
             if (hex_is_qualified_for_int(env, i) &&
                 (!schedcfgen || is_lowest_prio(env, i))) {
                 qemu_log_mask(CPU_LOG_INT,
-                              "%s: thread[" TARGET_FMT_ld "] int %d handled_\n",
+                              "%s: thread[%" PRId32 "] int %d handled_\n",
                               __func__, env->threadId, i);
                 hex_accept_int(env, i);
                 int_handled = true;
@@ -250,14 +250,14 @@ bool hex_check_interrupts(CPUHexagonState *env)
             bool imask = get_imask_bit(env, i);
 
             qemu_log_mask(CPU_LOG_INT,
-                          "%s: thread[" TARGET_FMT_ld "] int %d not handled, qualified: %d, "
+                          "%s: thread[%" PRId32 "] int %d not handled, qualified: %d, "
                           "schedcfg_en: %d, low prio %d\n",
                           __func__, env->threadId, i,
                           hex_is_qualified_for_int(env, i), schedcfgen,
                           is_lowest_prio(env, i));
 
             qemu_log_mask(CPU_LOG_INT,
-                          "%s: thread[" TARGET_FMT_ld "] int %d not handled, GIE %d, iad %d, "
+                          "%s: thread[%" PRId32 "] int %d not handled, GIE %d, iad %d, "
                           "SSR:IE %d, SSR:EX: %d, imask bit %d\n",
                           __func__, env->threadId, i, syscfg_gie, iad, ssr_ie,
                           ssr_ex, imask);
