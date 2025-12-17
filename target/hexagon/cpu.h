@@ -90,7 +90,7 @@ typedef enum {
 #define HEXAGON_CPU_IRQ_7 7
 
 typedef struct {
-    target_ulong va;
+    uint32_t va;
     uint8_t width;
     uint32_t data32;
     uint64_t data64;

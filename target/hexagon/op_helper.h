@@ -19,9 +19,9 @@
 #define HEXAGON_OP_HELPER_H
 
 /* Misc functions */
-void log_store64(CPUHexagonState *env, target_ulong addr,
+void log_store64(CPUHexagonState *env, uint32_t addr,
                  int64_t val, int width, int slot);
-void log_store32(CPUHexagonState *env, target_ulong addr,
-                 target_ulong val, int width, int slot);
+void log_store32(CPUHexagonState *env, uint32_t addr,
+                 uint32_t val, int width, int slot);
 
 #endif

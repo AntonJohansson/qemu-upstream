@@ -83,15 +83,15 @@ G_NORETURN void HELPER(raise_exception)(CPUHexagonState *env, uint32_t excp,
     hexagon_raise_exception_err(env, excp, PC);
 }
 
-void log_store32(CPUHexagonState *env, target_ulong addr,
-                 target_ulong val, int width, int slot)
+void log_store32(CPUHexagonState *env, uint32_t addr,
+                 uint32_t val, int width, int slot)
 {
     env->mem_log_stores[slot].va = addr;
     env->mem_log_stores[slot].width = width;
     env->mem_log_stores[slot].data32 = val;
 }
 
-void log_store64(CPUHexagonState *env, target_ulong addr,
+void log_store64(CPUHexagonState *env, uint32_t addr,
                  int64_t val, int width, int slot)
 {
     env->mem_log_stores[slot].va = addr;
@@ -102,7 +102,7 @@ void log_store64(CPUHexagonState *env, target_ulong addr,
 static void commit_store(CPUHexagonState *env, int slot_num, uintptr_t ra)
 {
     uint8_t width = env->mem_log_stores[slot_num].width;
-    target_ulong va = env->mem_log_stores[slot_num].va;
+    uint32_t va = env->mem_log_stores[slot_num].va;
 
     switch (width) {
     case 1:
@@ -394,7 +394,7 @@ static void probe_store(CPUHexagonState *env, int slot, int mmu_idx,
 {
     if (!is_predicated || !(env->slot_cancelled & (1 << slot))) {
         size1u_t width = env->mem_log_stores[slot].width;
-        target_ulong va = env->mem_log_stores[slot].va;
+        uint32_t va = env->mem_log_stores[slot].va;
         probe_write(env, va, width, mmu_idx, retaddr);
     }
 }
