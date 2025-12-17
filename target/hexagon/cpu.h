@@ -124,8 +124,8 @@ typedef struct CPUArchState {
     uint32_t cause_code;
 
     /* For comparing with LLDB on target - see adjust_stack_ptrs function */
-    target_ulong last_pc_dumped;
-    target_ulong stack_start;
+    uint32_t last_pc_dumped;
+    uint32_t stack_start;
 
     uint8_t slot_cancelled;
     uint64_t t_cycle_count;
