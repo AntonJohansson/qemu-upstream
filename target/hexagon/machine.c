@@ -52,7 +52,7 @@ const VMStateDescription vmstate_hexagon_cpu = {
         VMSTATE_UINTTL(env.k0_lock_count, HexagonCPU),
         VMSTATE_UINTTL(env.threadId, HexagonCPU),
         VMSTATE_UINT32(env.cause_code, HexagonCPU),
-        VMSTATE_UINTTL(env.wait_next_pc, HexagonCPU),
+        VMSTATE_UINT32(env.wait_next_pc, HexagonCPU),
         VMSTATE_POINTER(env.hex_tlb, HexagonCPU, 0,
                         vmstate_info_hex_tlb_ptr, CPUHexagonTLBContext *),
         VMSTATE_UINT64(env.t_cycle_count, HexagonCPU),

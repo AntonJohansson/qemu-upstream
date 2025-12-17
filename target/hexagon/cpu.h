@@ -134,7 +134,7 @@ typedef struct CPUArchState {
     uint32_t t_sreg[NUM_SREGS];
 
     uint32_t greg[NUM_GREGS];
-    target_ulong wait_next_pc;
+    uint32_t wait_next_pc;
 
     /* This alias of CPUState.cpu_index is used by imported sources: */
     target_ulong threadId;

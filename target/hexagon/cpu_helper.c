@@ -291,7 +291,7 @@ static void set_wait_mode(CPUHexagonState *env)
     SET_SYSTEM_FIELD(env, HEX_SREG_MODECTL, MODECTL_W, thread_wait_mask);
 }
 
-void hexagon_wait_thread(CPUHexagonState *env, target_ulong PC)
+void hexagon_wait_thread(CPUHexagonState *env, uint32_t PC)
 {
     g_assert(bql_locked());
 
