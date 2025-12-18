@@ -440,7 +440,7 @@ static void hexagon_cpu_reset_hold(Object *obj, ResetType type)
     memset(env->pred, 0, sizeof(uint32_t) * NUM_PREGS);
     memset(env->VRegs, 0, sizeof(MMVector) * NUM_VREGS);
     memset(env->QRegs, 0, sizeof(MMQReg) * NUM_QREGS);
-    memset(env->vstore_pending, 0, sizeof(target_ulong) * VSTORES_MAX);
+    memset(env->vstore_pending, 0, sizeof(uint32_t) * VSTORES_MAX);
     env->t_cycle_count = 0;
     env->vtcm_pending = false;
 
