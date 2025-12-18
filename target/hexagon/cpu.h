@@ -145,8 +145,8 @@ typedef struct CPUArchState {
     CPUHexagonTLBContext *hex_tlb;
     GList *dir_list;
 #endif
-    target_ulong next_PC;
-    target_ulong new_value_usr;
+    uint32_t next_PC;
+    uint32_t new_value_usr;
 
     MemLog mem_log_stores[STORES_MAX];
 
