@@ -84,8 +84,7 @@ static const Property hexagon_cpu_properties[] = {
 #endif
     DEFINE_PROP_UINT32("dsp-rev", HexagonCPU, rev_reg, 0),
     DEFINE_PROP_BOOL("lldb-compat", HexagonCPU, lldb_compat, false),
-    DEFINE_PROP_UNSIGNED("lldb-stack-adjust", HexagonCPU, lldb_stack_adjust, 0,
-                         qdev_prop_uint32, target_ulong),
+    DEFINE_PROP_UINT32("lldb-stack-adjust", HexagonCPU, lldb_stack_adjust, 0),
     DEFINE_PROP_BOOL("short-circuit", HexagonCPU, short_circuit, true),
 };
 

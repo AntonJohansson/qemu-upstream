@@ -190,7 +190,7 @@ struct ArchCPU {
 
     uint32_t rev_reg;
     bool lldb_compat;
-    target_ulong lldb_stack_adjust;
+    uint32_t lldb_stack_adjust;
     bool short_circuit;
 #ifndef CONFIG_USER_ONLY
     uint32_t num_tlbs;
