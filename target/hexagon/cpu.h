@@ -152,9 +152,9 @@ typedef struct CPUArchState {
 
     float_status fp_status;
 
-    target_ulong llsc_addr;
-    target_ulong llsc_val;
-    uint64_t     llsc_val_i64;
+    uint32_t llsc_addr;
+    uint32_t llsc_val;
+    uint64_t llsc_val_i64;
 
     MMVector VRegs[NUM_VREGS] QEMU_ALIGNED(16);
     MMVector future_VRegs[VECTOR_TEMPS_MAX] QEMU_ALIGNED(16);
