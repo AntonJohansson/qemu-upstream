@@ -1,0 +1,11 @@
+#!/bin/bash -e
+
+cd "$BUILD_DIR"
+llvm_config_path=llvm-config
+
+[ ! -d build ] && mkdir build
+
+which llvm-config
+llvm-config --version
+meson setup build subprojects/helper-to-tcg/ -Dllvm_config_path=${llvm_config_path}
+meson compile -C build

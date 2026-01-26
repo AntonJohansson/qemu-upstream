@@ -1,0 +1,24 @@
+FROM docker.io/library/debian:11-slim
+
+RUN apt update && \
+    DEBIAN_FRONTEND=noninteractive apt install -yy eatmydata && \
+    DEBIAN_FRONTEND=noninteractive eatmydata \
+    apt install -y --no-install-recommends \
+        bison \
+        ca-certificates \
+        flex \
+        gawk \
+        libmpc-dev \
+        libmpfr-dev \
+        rsync \
+        wget \
+        lsb-release \
+        software-properties-common \
+        gnupg
+
+RUN wget https://apt.llvm.org/llvm.sh && chmod +x llvm.sh
+RUN ./llvm.sh 16 all
+#RUN ./llvm.sh 17 all
+#RUN ./llvm.sh 18 all
+#RUN ./llvm.sh 19 all
+#RUN ./llvm.sh 20 all
