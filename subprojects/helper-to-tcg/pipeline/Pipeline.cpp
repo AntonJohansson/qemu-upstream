@@ -16,7 +16,16 @@
 //
 
 #include "CmdLineOptions.h"
+#include "PrepareForOptPass.h"
+#include "PrepareForTcgPass.h"
+#include "backend/TcgGenPass.h"
+#include "llvm-compat.h"
+
+#if LLVM_VERSION_MAJOR <= 15
 #include <llvm/ADT/Triple.h>
+#else
+#include <llvm/TargetParser/Triple.h>
+#endif
 #include <llvm/Analysis/AliasAnalysis.h>
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/Analysis/LoopAnalysisManager.h>
@@ -26,6 +35,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/PassManager.h>
 #include <llvm/IR/Verifier.h>
+#include <llvm/IR/Dominators.h>
 #include <llvm/IRReader/IRReader.h>
 #include <llvm/InitializePasses.h>
 #include <llvm/Linker/Linker.h>
@@ -39,11 +49,6 @@
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/Transforms/Scalar/DCE.h>
 #include <llvm/Transforms/Scalar/SROA.h>
-
-#include <PrepareForOptPass.h>
-#include <PrepareForTcgPass.h>
-#include <backend/TcgGenPass.h>
-#include <llvm-compat.h>
 
 using namespace llvm;
 
@@ -224,11 +229,8 @@ int main(int argc, char **argv)
         return TargetIRAnalysis(
             [&](const Function &F) { return TcgTTI(TM, F); });
     });
-    FAM.registerPass([&] { return LoopAnalysis(); });
-    LAM.registerPass([&] { return LoopAccessAnalysis(); });
     // We need to specifically add the aliasing pipeline for LLVM <= 13
     FAM.registerPass([&] { return PB.buildDefaultAAPipeline(); });
-    FAM.registerPass([&] { return DominatorTreeAnalysis(); });
 
     // Register other default LLVM Analyses
     PB.registerFunctionAnalyses(FAM);
@@ -248,7 +250,9 @@ int main(int argc, char **argv)
 
     {
         FunctionPassManager FPM;
-#if LLVM_VERSION_MAJOR < 14
+#if LLVM_VERSION_MAJOR >= 16
+        FPM.addPass(SROAPass(SROAOptions::ModifyCFG));
+#elif LLVM_VERSION_MAJOR < 14
         FPM.addPass(SROA());
 #else
         FPM.addPass(SROAPass());
@@ -275,7 +279,7 @@ int main(int argc, char **argv)
     MPM.addPass(PB.buildModuleSimplificationPipeline(
         compat::OptimizationLevel::Oz, compat::LTOPhase));
     MPM.addPass(
-        PB.buildModuleOptimizationPipeline(compat::OptimizationLevel::Oz));
+        PB.buildModuleOptimizationPipeline(compat::OptimizationLevel::Oz, {}));
 
     //
     // Next, we run our final transformations, including removing phis and our

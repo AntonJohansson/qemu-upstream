@@ -16,12 +16,13 @@
 //
 
 #include "CanonicalizeIR.h"
-#include <CmdLineOptions.h>
 #include "IdentityMap.h"
-#include <PrepareForTcgPass.h>
 #include "TransformGEPs.h"
 #include "llvm/IR/Dominators.h"
+#include <CmdLineOptions.h>
+#include <PrepareForTcgPass.h>
 #include <llvm/ADT/SCCIterator.h>
+#include <llvm/IR/Constants.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Instructions.h>
@@ -30,8 +31,7 @@
 
 using namespace llvm;
 
-static void removeFunctionsWithLoops(Module &M, ModuleAnalysisManager &MAM)
-{
+static void removeFunctionsWithLoops(Module &M, ModuleAnalysisManager &MAM) {
     // Iterate over all Strongly Connected Components (SCCs), a SCC implies
     // the existence of loops if:
     //   - it has more than one node, or;
@@ -61,8 +61,7 @@ static void removeFunctionsWithLoops(Module &M, ModuleAnalysisManager &MAM)
     }
 }
 
-inline void demotePhis(Function &F)
-{
+inline void demotePhis(Function &F) {
     if (F.isDeclaration()) {
         return;
     }
@@ -79,8 +78,7 @@ inline void demotePhis(Function &F)
     }
 }
 
-static void collectTcgGlobals(Module &M, TcgGlobalMap &ResultTcgGlobalMap)
-{
+static void collectTcgGlobals(Module &M, TcgGlobalMap &ResultTcgGlobalMap) {
     auto *Map = M.getGlobalVariable(TcgGlobalMappingsName);
     if (!Map) {
         return;
@@ -99,10 +97,15 @@ static void collectTcgGlobals(Module &M, TcgGlobalMap &ResultTcgGlobalMap)
 
         // Get code string
         auto *CodePtr = ConstRow->getOperand(0);
-        auto CodeStr =
-            cast<ConstantDataArray>(
-                cast<Constant>(CodePtr->getOperand(0))->getOperand(0))
-                ->getAsString();
+
+        StringRef CodeStr;
+#if LLVM_VERSION_MAJOR >= 15
+        CodeStr = cast<ConstantDataArray>(CodePtr->getOperand(0))->getAsString();
+#else
+        CodeStr = cast<ConstantDataArray>(
+                      cast<Constant>(CodePtr->getOperand(0))->getOperand(0))
+                      ->getAsString();
+#endif
         CodeStr = CodeStr.rtrim('\0');
 
         // Get offset in cpu env
@@ -120,8 +123,8 @@ static void collectTcgGlobals(Module &M, TcgGlobalMap &ResultTcgGlobalMap)
     }
 }
 
-PreservedAnalyses PrepareForTcgPass::run(Module &M, ModuleAnalysisManager &MAM)
-{
+PreservedAnalyses PrepareForTcgPass::run(Module &M,
+                                         ModuleAnalysisManager &MAM) {
     removeFunctionsWithLoops(M, MAM);
     for (Function &F : M) {
         demotePhis(F);

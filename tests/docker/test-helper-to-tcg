@@ -1,11 +1,16 @@
 #!/bin/bash -e
 
+TEST_COMMAND=""
+TARGET_LIST=""
+
 cd "$BUILD_DIR"
-llvm_config_path=llvm-config
 
-[ ! -d build ] && mkdir build
-
-which llvm-config
-llvm-config --version
-meson setup build subprojects/helper-to-tcg/ -Dllvm_config_path=${llvm_config_path}
-meson compile -C build
+for version in {12..20}; do
+    llvm_config=llvm-config-${version}
+    build_dir=build-${version}
+    cxx=$(${llvm_config} --bindir)/clang++
+    [ ! -d ${build_dir} ] && mkdir ${build_dir}
+    CXX=${cxx} meson setup ${build_dir} ${QEMU_SRC}/subprojects/helper-to-tcg -Dllvm_config_path=${llvm_config}
+    meson compile -C ${build_dir}
+    meson test -C ${build_dir} --suite 'helper-to-tcg:end-to-end'
+done

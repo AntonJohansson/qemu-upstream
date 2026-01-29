@@ -25,6 +25,8 @@
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/Support/Error.h>
 
+#include <optional>
+
 //
 // TcgTempAllocationPass
 //
@@ -53,7 +55,7 @@ enum ArgumentKind {
 };
 
 struct Arguments {
-    llvm::Optional<const llvm::Value *> EnvPtr;
+    std::optional<const llvm::Value *> EnvPtr;
     llvm::DenseMap<const llvm::Value *, ArgumentKind> ArgInfoMap;
     llvm::SmallSet<const llvm::Value *, 8> Args;
 };
@@ -66,7 +68,7 @@ struct TempAllocationData {
     // be ignored or not.
     bool SkipReturnMov = false;
     bool ReturnsImmediate = false;
-    llvm::Optional<TcgV> ReturnValue;
+    std::optional<TcgV> ReturnValue;
     Arguments Args;
 
     inline TcgV map(const llvm::Value *V, const TcgV &T)

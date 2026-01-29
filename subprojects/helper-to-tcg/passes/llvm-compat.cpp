@@ -16,6 +16,7 @@
 //
 
 #include "llvm-compat.h"
+#include "Demangle.h"
 
 #if LLVM_VERSION_MAJOR > 10
 #include <llvm/CodeGen/CommandFlags.h>
@@ -34,14 +35,35 @@ static llvm::codegen::RegisterCodeGenFlags CGF;
 #endif
 static llvm::ExitOnError ExitOnErr;
 
-namespace compat
-{
+namespace compat {
 
 using namespace llvm;
 
-#if LLVM_VERSION_MAJOR > 10
-llvm::TargetMachine *getTargetMachine(llvm::Triple &TheTriple)
-{
+size_t getTypeAllocSize(const llvm::DataLayout &DL, llvm::Type *Ty) {
+#if LLVM_VERSION_MAJOR >= 16
+    return DL.getTypeAllocSize(Ty).getFixedValue();
+#else
+    return DL.getTypeAllocSize(Ty).getFixedSize();
+#endif
+}
+
+bool isFunctionQemuHelper(StringRef Name) {
+#if LLVM_VERSION_MAJOR >= 18
+    return Name.starts_with("helper_");
+#else
+    return Name.startswith("helper_");
+#endif
+}
+
+bool isFunctionQemuLoadStore(StringRef Name) {
+#if LLVM_VERSION_MAJOR >= 18
+    return Name.starts_with("cpu_ld") or Name.starts_with("cpu_st");
+#else
+    return Name.startswith("cpu_ld") or Name.startswith("cpu_st");
+#endif
+}
+
+llvm::TargetMachine *getTargetMachine(llvm::Triple &TheTriple) {
     const TargetOptions Options{};
     std::string Error;
     const Target *TheTarget = llvm::TargetRegistry::lookupTarget(
@@ -51,29 +73,18 @@ llvm::TargetMachine *getTargetMachine(llvm::Triple &TheTriple)
         return nullptr;
     }
 
+#if LLVM_VERSION_MAJOR >= 18
+    auto Level = llvm::CodeGenOptLevel::Aggressive;
+#else
+    auto Level = llvm::CodeGenOpt::Aggressive;
+#endif
+
     return TheTarget->createTargetMachine(
         TheTriple.getTriple(), llvm::codegen::getCPUStr(),
         llvm::codegen::getFeaturesStr(), Options,
         llvm::codegen::getExplicitRelocModel(),
-        llvm::codegen::getExplicitCodeModel(), llvm::CodeGenOpt::Aggressive);
+        llvm::codegen::getExplicitCodeModel(), Level);
 }
-#else
-llvm::TargetMachine *getTargetMachine(llvm::Triple &TheTriple)
-{
-    const TargetOptions Options{};
-    std::string Error;
-    const Target *TheTarget =
-        llvm::TargetRegistry::lookupTarget(MArch, TheTriple, Error);
-    // Some modules don't specify a triple, and this is okay.
-    if (!TheTarget) {
-        return nullptr;
-    }
-
-    return TheTarget->createTargetMachine(
-        TheTriple.getTriple(), getCPUStr(), getFeaturesStr(), Options,
-        getRelocModel(), getCodeModel(), llvm::CodeGenOpt::Aggressive);
-}
-#endif
 
 //
 // LLVM 11 and below does not define the UnifyFunctionExitNodes pass
@@ -81,8 +92,7 @@ llvm::TargetMachine *getTargetMachine(llvm::Triple &TheTriple)
 // for 11 and below.
 //
 #if LLVM_VERSION_MAJOR <= 11
-static bool unifyReturnBlocks(Function &F)
-{
+static bool unifyReturnBlocks(Function &F) {
     std::vector<BasicBlock *> ReturningBlocks;
 
     for (BasicBlock &I : F)
@@ -124,8 +134,7 @@ static bool unifyReturnBlocks(Function &F)
     return true;
 }
 
-static bool unifyUnreachableBlocks(Function &F)
-{
+static bool unifyUnreachableBlocks(Function &F) {
     std::vector<BasicBlock *> UnreachableBlocks;
 
     for (BasicBlock &I : F)
@@ -149,8 +158,7 @@ static bool unifyUnreachableBlocks(Function &F)
 
 llvm::PreservedAnalyses
 UnifyFunctionExitNodesPass::run(llvm::Function &F,
-                                llvm::FunctionAnalysisManager &AM)
-{
+                                llvm::FunctionAnalysisManager &AM) {
     bool Changed = false;
     Changed |= unifyUnreachableBlocks(F);
     Changed |= unifyReturnBlocks(F);

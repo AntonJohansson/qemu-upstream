@@ -29,6 +29,7 @@
 
 #include <llvm/IR/Module.h>
 #include <llvm/IR/PassManager.h>
+#include <llvm/IR/Intrinsics.h>
 
 #if LLVM_VERSION_MAJOR > 11
 #include <llvm/Transforms/Utils/UnifyFunctionExitNodes.h>
@@ -36,28 +37,27 @@
 
 #if LLVM_VERSION_MAJOR >= 14
 #include <llvm/MC/TargetRegistry.h>
+#include <llvm/Passes/OptimizationLevel.h>
 #else
 #include <llvm/Support/TargetRegistry.h>
 #endif
 
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/PatternMatch.h>
-#include <llvm/Passes/OptimizationLevel.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/FileSystem.h>
 
 #include <stdint.h>
 
-namespace compat
-{
+namespace compat {
 
-#if LLVM_VERSION_MAJOR == 14 || LLVM_VERSION_MAJOR == 13
+#if LLVM_VERSION_MAJOR >= 13
 constexpr auto OpenFlags = llvm::sys::fs::OF_TextWithCRLF;
 #else
 constexpr auto OpenFlags = llvm::sys::fs::OF_Text;
 #endif
 
-#if LLVM_VERSION_MAJOR == 14
+#if LLVM_VERSION_MAJOR >= 14
 using OptimizationLevel = llvm::OptimizationLevel;
 #else
 using OptimizationLevel = llvm::PassBuilder::OptimizationLevel;
@@ -70,9 +70,10 @@ constexpr auto LTOPhase = llvm::PassBuilder::ThinLTOPhase::None;
 #endif
 
 inline llvm::PassBuilder createPassBuilder(llvm::TargetMachine *TM,
-                                           llvm::PipelineTuningOptions &PTO)
-{
-#if LLVM_VERSION_MAJOR == 14 || LLVM_VERSION_MAJOR == 13
+                                           llvm::PipelineTuningOptions &PTO) {
+#if LLVM_VERSION_MAJOR >= 16
+    return llvm::PassBuilder(TM, PTO, std::nullopt);
+#elif LLVM_VERSION_MAJOR >= 13
     return llvm::PassBuilder(TM, PTO, llvm::None);
 #elif LLVM_VERSION_MAJOR == 12
     return llvm::PassBuilder(TM, nullptr, PTO);
@@ -81,12 +82,27 @@ inline llvm::PassBuilder createPassBuilder(llvm::TargetMachine *TM,
 #endif
 }
 
+// LLVM 16 changes the getFixedSize() -> getFixedValue()
+size_t getTypeAllocSize(const llvm::DataLayout &DL, llvm::Type *Ty);
+
+// These rely on string comparison with QEMU names using StringRef::startswith,
+// which changed to StringRef::starts_with in LLVM 18.
+bool isFunctionQemuHelper(llvm::StringRef Name);
+bool isFunctionQemuLoadStore(llvm::StringRef Name);
+
+namespace Intrinsic {
+#if LLVM_VERSION_MAJOR >= 20
+using getOrInsertDeclaration = llvm::Intrinsic::getOrInsertDeclaration;
+#else
+using getOrInsertDeclaration = llvm::Intrinsic::getDeclaration;
+#endif
+} // namespace Intrinsic
+
 // Wrapper to convert Function- to Module analysis manager
 template <typename T>
 inline const typename T::Result *
 getModuleAnalysisManagerProxyResult(llvm::FunctionAnalysisManager &FAM,
-                                    llvm::Function &F)
-{
+                                    llvm::Function &F) {
 #if LLVM_VERSION_MAJOR > 10
     auto &MAMProxy = FAM.getResult<llvm::ModuleAnalysisManagerFunctionProxy>(F);
     return MAMProxy.getCachedResult<T>(*F.getParent());
@@ -108,16 +124,14 @@ llvm::TargetMachine *getTargetMachine(llvm::Triple &TheTriple);
 using llvm::UnifyFunctionExitNodesPass;
 #else
 class UnifyFunctionExitNodesPass
-    : public llvm::PassInfoMixin<UnifyFunctionExitNodesPass>
-{
+    : public llvm::PassInfoMixin<UnifyFunctionExitNodesPass> {
   public:
     llvm::PreservedAnalyses run(llvm::Function &F,
                                 llvm::FunctionAnalysisManager &AM);
 };
 #endif
 
-inline uint32_t getVectorElementCount(llvm::VectorType *VecTy)
-{
+inline uint32_t getVectorElementCount(llvm::VectorType *VecTy) {
     auto ElementCount = VecTy->getElementCount();
 #if LLVM_VERSION_MAJOR > 11
     return ElementCount.getFixedValue();

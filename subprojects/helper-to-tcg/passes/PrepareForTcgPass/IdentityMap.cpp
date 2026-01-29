@@ -62,6 +62,15 @@ void identityMap(Module &M, Function &F)
                     InstToErase.push_back(&I);
                 }
             }
+        } else if (auto *Bitcast = dyn_cast<BitCastInst>(&I)) {
+            Value *Src = Bitcast->getOperand(0);
+            FunctionCallee Fn =
+                pseudoInstFunction(M, IdentityMap, Bitcast->getType(), {Src->getType()});
+            IRBuilder<> Builder(&I);
+            CallInst *Call =
+                Builder.CreateCall(Fn, {Src});
+            Bitcast->replaceAllUsesWith(Call);
+            InstToErase.push_back(&I);
         } else if (isa<FreezeInst>(&I)) {
             auto *IntTy0 = dyn_cast<IntegerType>(I.getOperand(0)->getType());
             auto *IntTy1 = dyn_cast<IntegerType>(I.getType());

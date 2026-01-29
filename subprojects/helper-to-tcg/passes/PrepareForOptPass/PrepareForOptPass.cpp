@@ -16,17 +16,18 @@
 //
 
 #include "Demangle.h"
-#include <PrepareForOptPass.h>
+#include "llvm-compat.h"
 #include <Error.h>
 #include <FunctionAnnotation.h>
+#include <PrepareForOptPass.h>
 
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Instruction.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Intrinsics.h>
-#include <llvm/IR/Module.h>
 #include <llvm/IR/Mangler.h>
+#include <llvm/IR/Module.h>
 #include <llvm/Transforms/Utils/Local.h>
 
 #include <queue>
@@ -35,8 +36,7 @@
 using namespace llvm;
 
 static Expected<Annotation> parseAnnotationStr(StringRef Str,
-                                               uint32_t num_function_args)
-{
+                                               uint32_t num_function_args) {
     Annotation Ann;
 
     Str = Str.trim();
@@ -77,8 +77,7 @@ static Expected<Annotation> parseAnnotationStr(StringRef Str,
     return Ann;
 }
 
-static void collectAnnotations(Module &M, AnnotationMapTy &ResultAnnotations)
-{
+static void collectAnnotations(Module &M, AnnotationMapTy &ResultAnnotations) {
     // cast over dyn_cast is being used here to
     // assert that the structure of
     //
@@ -97,14 +96,22 @@ static void collectAnnotations(Module &M, AnnotationMapTy &ResultAnnotations)
     for (Value *CAOp : CA->operands()) {
         auto *Struct = cast<ConstantStruct>(CAOp);
         assert(Struct->getNumOperands() >= 2);
+
+        Function *F = nullptr;
+        ConstantDataArray *AnnData = nullptr;
+#if LLVM_VERSION_MAJOR >= 15
+        F = cast<Function>(Struct->getOperand(0));
+        AnnData = cast<ConstantDataArray>(Struct->getOperand(1)->getOperand(0));
+#else
         Constant *UseOfF = Struct->getOperand(0);
         if (isa<UndefValue>(UseOfF)) {
             continue;
         }
-        auto *F = cast<Function>(UseOfF->getOperand(0));
+        F = cast<Function>(UseOfF->getOperand(0));
         auto *AnnVar =
             cast<GlobalVariable>(Struct->getOperand(1)->getOperand(0));
-        auto *AnnData = cast<ConstantDataArray>(AnnVar->getOperand(0));
+        AnnData = cast<ConstantDataArray>(AnnVar->getOperand(0));
+#endif
 
         StringRef AnnStr = AnnData->getAsString();
         AnnStr = AnnStr.substr(0, AnnStr.size() - 1);
@@ -115,29 +122,33 @@ static void collectAnnotations(Module &M, AnnotationMapTy &ResultAnnotations)
             continue;
         }
 
-        // TODO(anjo):
-        std::string FuncName = getDemangleFunctionName(F->getName());
+        // TODO(anjo): LLVM <= 14 doesn't preserve function annotations for
+        // declarations, allow annotations for
+        //
+        //   void ${name}();
+        //
+        // to be attached by a dummy function
+        //
+        //   void ann_${name}() {}
+        //
+        const std::string FuncName = getDemangledFunctionName(F->getName());
         StringRef FuncNameRef(FuncName);
-        errs() << "Mapping annotation " << FuncNameRef << "\n";
         if (FuncNameRef.consume_front("ann_")) {
-            errs() << "Remapping " << FuncNameRef << "\n";
-            
             for (auto &MapF : M) {
-                auto NewFuncName = getDemangleFunctionName(MapF.getName());
+                const std::string NewFuncName =
+                    getDemangledFunctionName(MapF.getName());
                 if (NewFuncName == FuncNameRef) {
                     F = &MapF;
                     break;
                 }
             }
-
         }
 
         ResultAnnotations[F].push_back(*Ann);
     }
 }
 
-inline bool hasValidReturnTy(const Module &M, const Function *F)
-{
+inline bool hasValidReturnTy(const Module &M, const Function *F) {
     Type *RetTy = F->getReturnType();
     return RetTy == Type::getVoidTy(F->getContext()) ||
            RetTy == Type::getInt8Ty(M.getContext()) ||
@@ -151,8 +162,7 @@ inline bool hasValidReturnTy(const Module &M, const Function *F)
 //   - Invalid (non-integer/void) return type
 static bool shouldRemoveFunction(const Module &M, const Function &F,
                                  const AnnotationMapTy &AnnotationMap,
-                                 bool TranslateAllHelpers)
-{
+                                 bool TranslateAllHelpers) {
     if (F.isDeclaration()) {
         return false;
     }
@@ -176,8 +186,10 @@ static bool shouldRemoveFunction(const Module &M, const Function &F,
         }
         Visited.insert(F);
 
+        const std::string Name = getDemangledFunctionName(F->getName());
+
         // Check for llvm-to-tcg annotation
-        if (TranslateAllHelpers and F->getName().startswith("helper_")) {
+        if (TranslateAllHelpers and compat::isFunctionQemuHelper(Name)) {
             return false;
         } else {
             auto It = AnnotationMap.find(F);
@@ -207,8 +219,7 @@ static bool shouldRemoveFunction(const Module &M, const Function &F,
 }
 
 static void cullUnusedFunctions(Module &M, AnnotationMapTy &Annotations,
-                                bool TranslateAllHelpers)
-{
+                                bool TranslateAllHelpers) {
     SmallVector<Function *, 16> FunctionsToRemove;
     for (auto &F : M) {
         if (shouldRemoveFunction(M, F, Annotations, TranslateAllHelpers)) {
@@ -229,13 +240,13 @@ struct RetAddrReplaceInfo {
     Type *Ty;
 };
 
-static void replaceRetaddrWithUndef(Module &M)
-{
+static void replaceRetaddrWithUndef(Module &M) {
     // Replace uses of llvm.returnaddress arguments to cpu_ld* w. undef,
     // and let optimizations remove it.  Needed as llvm.returnaddress is
     // not reprensentable in TCG.
     SmallVector<RetAddrReplaceInfo, 24> UsesToReplace;
-    Function *Retaddr = Intrinsic::getDeclaration(&M, Intrinsic::returnaddress);
+    Function *Retaddr =
+        compat::Intrinsic::getOrInsertDeclaration(&M, Intrinsic::returnaddress);
     // Loop over all calls to llvm.returnaddress
     for (auto *CallUser : Retaddr->users()) {
         auto *Call = dyn_cast<CallInst>(CallUser);
@@ -250,10 +261,8 @@ static void replaceRetaddrWithUndef(Module &M)
             for (Use &U : Cast->uses()) {
                 auto *Call = dyn_cast<CallInst>(U.getUser());
                 Function *F = Call->getCalledFunction();
-                std::string Name = getDemangleFunctionName(F->getName());
-                StringRef NameRef(Name);
-                if (NameRef.startswith("cpu_ld") or
-                    NameRef.startswith("cpu_st")) {
+                const std::string Name = getDemangledFunctionName(F->getName());
+                if (compat::isFunctionQemuLoadStore(Name)) {
                     UsesToReplace.push_back({
                         .Parent = U.getUser(),
                         .OpIndex = U.getOperandNo(),
@@ -271,8 +280,8 @@ static void replaceRetaddrWithUndef(Module &M)
     }
 }
 
-PreservedAnalyses PrepareForOptPass::run(Module &M, ModuleAnalysisManager &MAM)
-{
+PreservedAnalyses PrepareForOptPass::run(Module &M,
+                                         ModuleAnalysisManager &MAM) {
     collectAnnotations(M, ResultAnnotations);
     cullUnusedFunctions(M, ResultAnnotations, TranslateAllHelpers);
     replaceRetaddrWithUndef(M);

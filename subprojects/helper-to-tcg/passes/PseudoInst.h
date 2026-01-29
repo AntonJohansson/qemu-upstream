@@ -20,7 +20,6 @@
 #include <stdint.h>
 
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/Optional.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Value.h"
 

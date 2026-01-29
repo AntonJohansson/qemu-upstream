@@ -16,6 +16,10 @@ foreach s : sources
     )
     test(name, pipeline,
         args: [ll,
+               '--output-enabled=' + name + '-enabled',
+               '--output-header=' + name + '-header',
+               '--output-log=' + name + '-log',
+               '--output-source=' + name + '-source',
                '--mmu-index-function=tb_mmu_index',
                '--tcg-global-mappings=mappings',
                '--translate-all-helpers'],

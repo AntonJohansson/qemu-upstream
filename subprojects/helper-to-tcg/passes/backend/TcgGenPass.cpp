@@ -25,9 +25,10 @@
 #include "TcgTempAllocationPass.h"
 #include "TcgType.h"
 #include "llvm-compat.h"
-#include "llvm/IR/IntrinsicInst.h"
 
-#include <llvm/ADT/Optional.h>
+#include <algorithm> // For std::swap
+#include <optional>
+
 #include <llvm/ADT/PostOrderIterator.h>
 #include <llvm/ADT/SmallBitVector.h>
 #include <llvm/ADT/StringRef.h>
@@ -39,12 +40,10 @@
 #include <llvm/IR/GlobalValue.h>
 #include <llvm/IR/GlobalVariable.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Support/raw_ostream.h>
-
-// For std::swap
-#include <algorithm>
 
 using namespace llvm;
 
@@ -52,7 +51,7 @@ using namespace llvm;
 class TcgSizeAdapter {
     raw_ostream &Out;
     const TcgV Orig;
-    Optional<TcgV> Adapted;
+    std::optional<TcgV> Adapted;
 
   public:
     TcgSizeAdapter(raw_ostream &Out, const TcgV Orig) : Out(Out), Orig(Orig) {}
@@ -60,7 +59,7 @@ class TcgSizeAdapter {
     const TcgV get(uint32_t Size) {
         if (Orig.Kind == IrImmediate or (Orig.TcgSize == Size)) {
             return Orig;
-        } else if (!Adapted.hasValue()) {
+        } else if (!Adapted.has_value()) {
             initAdapted(Size);
         }
         return *Adapted;
@@ -68,7 +67,7 @@ class TcgSizeAdapter {
 
   private:
     void initAdapted(uint32_t Size) {
-        assert(!Adapted.hasValue());
+        assert(!Adapted.has_value());
         assert((Size == 32 and Orig.TcgSize == 64) or
                (Size == 64 and Orig.TcgSize == 32));
 
@@ -153,7 +152,7 @@ class Mapper {
         }
 
         if (!IsArg and !HasBeenDefined[Tcg.Id] and
-            (!TAD.ReturnValue.hasValue() or Tcg != *TAD.ReturnValue) and
+            (!TAD.ReturnValue.has_value() or Tcg != *TAD.ReturnValue) and
             Tcg.Kind != IrImmediate and Tcg.Kind != IrConst) {
             if (!ForceNondef) {
                 HasBeenDefined.set(Tcg.Id);
@@ -266,7 +265,7 @@ class Mapper {
             HasBeenDefined.resize(Tcg.Id + 1);
         }
         if (!HasBeenDefined[Tcg.Id] and
-            (!TAD.ReturnValue.hasValue() or Tcg != *TAD.ReturnValue)) {
+            (!TAD.ReturnValue.has_value() or Tcg != *TAD.ReturnValue)) {
             HasBeenDefined.set(Tcg.Id);
             tcg::defineNewTemp(Out, Tcg);
         }
@@ -472,6 +471,13 @@ static bool translatePseudoInstCall(raw_ostream &Out, CallInst *Call,
         }
         auto Opcode = mapPseudoInstToOpcode(PInst);
         tcg::genVecBinOp(Out, Opcode, *MaybeRes, Args[0], Args[1]);
+    } break;
+    case VecLoad: {
+        // Loads from IrPtrToOffset are identity mapped, they are an
+        // artifact of IrPtrToOffset arguments being pointers.
+        // Stores to results are instead taken care of by whatever
+        // instruction generated the result.
+        Mapper.mapExplicitly(Call, Args[0]);
     } break;
     case VecAddStore:
     case VecSubStore:
@@ -817,7 +823,7 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
     const TempAllocationData TAD = MaybeTAD.get();
 
     {
-        TF.Name = getDemangleFunctionName(TF.Name);
+        TF.Name = getDemangledFunctionName(TF.Name);
         // Remove prefix for helper functions to get cleaner emitted names
         StringRef NameRef(TF.Name);
         TF.IsHelper = NameRef.consume_front("helper_");
@@ -840,7 +846,6 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
     }
 
     Mapper Mapper(Out, TcgGlobals, *F->getParent(), TAD);
-    Optional<TcgV> RetVal = None;
     Out << "// " << *F->getReturnType() << ' ' << F->getName() << '\n';
     if (StaticOutput) {
         HeaderWriter << "static ";
@@ -849,7 +854,7 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
     SmallVector<TcgV, 4> CArgs;
 
     if (!F->getReturnType()->isVoidTy()) {
-        assert(TAD.ReturnValue.hasValue());
+        assert(TAD.ReturnValue.has_value());
         IsVectorInst = (*TAD.ReturnValue).Kind == IrPtrToOffset;
         CArgs.push_back(*TAD.ReturnValue);
     }
@@ -1249,7 +1254,7 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                     return mkError("Indirect function calls not handled: ", &I);
                 }
                 assert(F->hasName());
-                std::string Name = getDemangleFunctionName(F->getName());
+                const std::string Name = getDemangledFunctionName(F->getName());
 
                 // These are the calls we currently no-op/ignore
                 if (Name == "__assert_fail" or
@@ -1302,11 +1307,10 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                         break;
                     }
                 }
-                StringRef StrippedName = Name.substr(0, IndexBeforeTypes);
+                const std::string StrippedName =
+                    Name.substr(0, IndexBeforeTypes);
 
                 PseudoInst PInst = getPseudoInstFromCall(Call);
-
-                errs() << "CALL INST: " << I << "\n";
 
                 if (F->isIntrinsic()) {
                     if (!translateIntrinsicCall(Out, Call, F, Args, Mapper)) {
@@ -1359,7 +1363,7 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                     }
                     tcg::genDeposit(Out, *MaybeRes, Args[0], Args[1], Args[2],
                                     Args[3]);
-                } else if (StringRef(Name).startswith("helper")) {
+                } else if (compat::isFunctionQemuHelper(Name)) {
                     // Map and adapt arguments to the call
                     SmallVector<TcgV, 8> IArgs;
                     for (auto Arg : Args) {
@@ -1389,7 +1393,7 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                             mapCallReturnValue(Mapper, Call);
 
                         Out << "emit_";
-                        Out << getDemangleFunctionName(Name) << "(";
+                        Out << getDemangledFunctionName(Name) << "(";
 
                         if (ForwardContext) {
                             Out << "ctx";
@@ -1423,7 +1427,7 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                             }
                             Out << *MaybeRes << " = ";
                         }
-                        Out << getDemangleFunctionName(Name) << "(";
+                        Out << getDemangledFunctionName(Name) << "(";
 
                         if (ForwardContext) {
                             Out << "ctx";
@@ -1581,7 +1585,7 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                 if (Ret->getNumOperands() == 0)
                     break;
 
-                assert(TAD.ReturnValue.hasValue());
+                assert(TAD.ReturnValue.has_value());
                 Expected<TcgV> Tcg = Mapper.mapAndEmit(Ret->getReturnValue());
                 if (!Tcg) {
                     return Tcg.takeError();
@@ -1599,65 +1603,7 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                 // variable, we need to allocate a new variable so we
                 // don't accidentally free too soon.
                 auto Bitcast = cast<BitCastInst>(&I);
-                Expected<TcgV> SrcVal =
-                    Mapper.mapAndEmit(Bitcast->getOperand(0));
-                if (!SrcVal) {
-                    return SrcVal.takeError();
-                }
-                auto *DstTy = Bitcast->getType();
-                if (SrcVal.get().Kind == IrPtrToOffset) {
-                    auto *PtrTy = cast<PointerType>(DstTy);
-                    auto *VecTy =
-                        dyn_cast<VectorType>(PtrTy->getPointerElementType());
-                    if (!VecTy) {
-                        return mkError("bitcast to unsuppored type: ", Bitcast);
-                    }
-                    auto *IntTy = cast<IntegerType>(VecTy->getElementType());
-                    uint32_t LlvmSize = IntTy->getBitWidth();
-                    uint32_t VectorElements =
-                        compat::getVectorElementCount(VecTy);
-                    uint32_t VectorSize = LlvmSize * VectorElements;
-                    TcgV Tcg = SrcVal.get();
-                    uint32_t TcgVectorSize = llvmToTcgSize(VectorSize);
-                    Tcg.TcgSize = TcgVectorSize;
-                    Tcg.LlvmSize = LlvmSize;
-                    Tcg.VectorElementCount = VectorElements;
-                    Tcg.Kind = IrPtrToOffset;
-                    Mapper.mapExplicitly(Bitcast, Tcg);
-                } else if (DstTy->isPointerTy()) {
-                    auto *ElmTy = DstTy->getPointerElementType();
-                    if (ElmTy->isIntegerTy()) {
-                        auto *IntTy = cast<IntegerType>(ElmTy);
-                        const uint32_t TcgSize =
-                            llvmToTcgSize(IntTy->getBitWidth());
-                        if (TcgSize == SrcVal.get().TcgSize) {
-                            Mapper.mapExplicitly(Bitcast, SrcVal.get());
-                        } else {
-                            return mkError("Invalid bitcast changes tcg size: ",
-                                           &I);
-                        }
-                    } else if (ElmTy->isArrayTy()) {
-                        return mkError("Bitcast to unsupported type: ", &I);
-                    } else {
-                        Mapper.mapExplicitly(Bitcast, SrcVal.get());
-                    }
-                } else if (DstTy->isVectorTy()) {
-                    auto *VecTy = cast<VectorType>(DstTy);
-                    auto *IntTy = cast<IntegerType>(VecTy->getElementType());
-                    uint32_t LlvmSize = IntTy->getBitWidth();
-                    uint32_t VectorElements =
-                        compat::getVectorElementCount(VecTy);
-                    uint32_t VectorSize = LlvmSize * VectorElements;
-                    uint32_t TcgVectorSize = llvmToTcgSize(VectorSize);
-                    TcgV Tcg = SrcVal.get();
-                    Tcg.TcgSize = TcgVectorSize;
-                    Tcg.LlvmSize = LlvmSize;
-                    Tcg.VectorElementCount = VectorElements;
-                    Tcg.Kind = IrPtrToOffset;
-                    Mapper.mapExplicitly(Bitcast, Tcg);
-                } else {
-                    return mkError("Unhandled bitcast type: ", Bitcast);
-                }
+                return mkError("Unhandled bitcast type: ", Bitcast);
             } break;
             case Instruction::Load: {
                 auto *Load = cast<LoadInst>(&I);

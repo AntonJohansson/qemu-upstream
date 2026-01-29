@@ -16,7 +16,6 @@
 ##
 
 project('helper-to-tcg', ['cpp'],
-        meson_version: '>=0.63.0',
         version: '0.7',
         default_options: ['cpp_std=none', 'optimization=2'])
 
@@ -26,7 +25,7 @@ python = import('python').find_installation()
 # versions of LLVM are installed on the same system (always returns the most
 # recent).
 llvm_config = get_option('llvm_config_path')
-cpp_args = [run_command(llvm_config, '--cxxflags').stdout().strip().split()]
+cpp_args = run_command(llvm_config, '--cxxflags').stdout().strip().split()
 bindir = run_command(llvm_config, '--bindir').stdout().strip()
 ldflags = run_command(llvm_config, '--ldflags').stdout().strip().split()
 libs = run_command(llvm_config, '--libs').stdout().strip().split()
@@ -36,7 +35,7 @@ version = run_command(llvm_config, '--version').stdout().strip()
 version_major = version.split('.')[0].to_int()
 
 # Check LLVM version manually
-if version_major < 10 or version_major > 14
+if version_major < 10 or version_major > 20
     error('LLVM version', version, 'not supported.')
 endif
 
@@ -76,9 +75,12 @@ if compiler == 'gcc' and compiler_version_major.to_int() >= 14
     cpp_args += ['-Wno-template-id-cdtor', '-Wno-missing-template-keyword']
 endif
 
+# Note: Target C++17 for std::optional, this requires forcing '-std=c++17' as
+# the last cxx flag option, otherwise llvm-config --cxxflags uses C++14 for
+# clang 12-14 despite these versions supporting C++17.
 pipeline = executable('helper-to-tcg', sources,
                       include_directories: ['passes', './', 'include'] + [incdir],
                       link_args: [ldflags] + [libs] + [syslibs],
-                      cpp_args: cpp_args)
+                      cpp_args: cpp_args + ['-std=c++17'])
 
 subdir('tests')

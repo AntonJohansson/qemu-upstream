@@ -20,7 +20,7 @@
 #include <llvm/ADT/StringRef.h>
 #include <llvm/Demangle/Demangle.h>
 
-inline std::string getDemangleFunctionName(llvm::StringRef MangledName) {
+inline std::string getDemangledFunctionName(llvm::StringRef MangledName) {
     std::string DemangledName = llvm::demangle(MangledName.str());
     if (MangledName != DemangledName) {
         // If the function name changed when trying to demangle the name,

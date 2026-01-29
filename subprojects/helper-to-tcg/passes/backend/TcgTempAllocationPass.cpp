@@ -16,20 +16,21 @@
 //
 
 #include "TcgTempAllocationPass.h"
+#include "CmdLineOptions.h"
 #include "Demangle.h"
+#include "Error.h"
+#include "FunctionAnnotation.h"
 #include "PseudoInst.h"
 #include "backend/TcgEmit.h"
 #include "llvm-compat.h"
-#include "llvm/IR/DerivedTypes.h"
-#include <CmdLineOptions.h>
-#include <Error.h>
-#include <FunctionAnnotation.h>
 
-#include <llvm/ADT/Optional.h>
+#include <optional>
+
 #include <llvm/ADT/PostOrderIterator.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/CFG.h>
 #include <llvm/IR/Constants.h>
+#include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/IntrinsicInst.h>
@@ -49,9 +50,8 @@ using FreeListVector = SmallVector<TcgV, 8>;
 
 // Finds the first TcgV in FreeList with a matching TcgSize and Kind
 // Iterates over the FreeList to find a TcgV with matching TcgSize and Kind
-static Optional<TcgV> findFreeTcgV(FreeListVector &FreeList, uint32_t TcgSize,
-                                   TcgVKind Kind)
-{
+static std::optional<TcgV> findFreeTcgV(FreeListVector &FreeList, uint32_t TcgSize,
+                                   TcgVKind Kind) {
     for (size_t i = 0; i < FreeList.size(); ++i) {
         if (FreeList[i].TcgSize == TcgSize and FreeList[i].Kind == Kind) {
             TcgV Tcg = FreeList[i];
@@ -61,7 +61,7 @@ static Optional<TcgV> findFreeTcgV(FreeListVector &FreeList, uint32_t TcgSize,
             return Tcg;
         }
     }
-    return None;
+    return std::nullopt;
 }
 
 //
@@ -69,8 +69,7 @@ static Optional<TcgV> findFreeTcgV(FreeListVector &FreeList, uint32_t TcgSize,
 //
 
 // Provides a C string representation of a ConstantInt
-static std::string constantIntToStr(const ConstantInt *C)
-{
+static std::string constantIntToStr(const ConstantInt *C) {
     SmallString<20> ResultStr;
     auto *Int = cast<ConstantInt>(C);
     const APInt Value = Int->getUniqueInteger();
@@ -101,8 +100,7 @@ enum MapValueFlags {
 };
 
 static bool isCallWithAnnotation(const AnnotationMapTy &Annotations,
-                                 const Value *V, AnnotationKind Kind)
-{
+                                 const Value *V, AnnotationKind Kind) {
     auto *Call = dyn_cast<CallInst>(V);
     if (Call) {
         auto It = Annotations.find(Call->getCalledFunction());
@@ -121,10 +119,8 @@ static bool isCallWithAnnotation(const AnnotationMapTy &Annotations,
 // one or finding a suitable one on the FreeList
 static Expected<TcgV> mapInteger(TempAllocationData &TAD,
                                  const AnnotationMapTy &Annotations,
-                                 FreeListVector &FreeList,
-                                 const Value *V,
-                                 uint32_t flags)
-{
+                                 FreeListVector &FreeList, const Value *V,
+                                 uint32_t flags) {
     auto *Ty = cast<IntegerType>(V->getType());
 
     uint32_t LlvmSize = Ty->getBitWidth();
@@ -174,7 +170,7 @@ static Expected<TcgV> mapInteger(TempAllocationData &TAD,
             TcgSize = llvmToTcgSize(LlvmSize);
         }
 
-        Optional<TcgV> Tcg = findFreeTcgV(FreeList, TcgSize, IrValue);
+        std::optional<TcgV> Tcg = findFreeTcgV(FreeList, TcgSize, IrValue);
         // TODO(anjo): make option
         // if (false and Tcg) {
         if (Tcg) {
@@ -194,11 +190,8 @@ static Expected<TcgV> mapInteger(TempAllocationData &TAD,
 // map individual elements of constant vectors.
 static Expected<TcgV> mapVector(TempAllocationData &TAD,
                                 const AnnotationMapTy &Annotations,
-                                FreeListVector &FreeList,
-                                const Value *V,
-                                VectorType *VecTy,
-                                uint32_t flags)
-{
+                                FreeListVector &FreeList, const Value *V,
+                                VectorType *VecTy, uint32_t flags) {
     auto *IntTy = dyn_cast<IntegerType>(VecTy->getElementType());
     if (!IntTy) {
         return mkError("Vectors of non-integer element type not supported!\n");
@@ -220,7 +213,7 @@ static Expected<TcgV> mapVector(TempAllocationData &TAD,
     uint32_t VectorWidth = ElementCount * ElementWidth;
 
     // Create or find a TcgV
-    Optional<TcgV> Tcg = findFreeTcgV(FreeList, VectorWidth, IrPtrToOffset);
+    std::optional<TcgV> Tcg = findFreeTcgV(FreeList, VectorWidth, IrPtrToOffset);
     if (Tcg) {
         Tcg->LlvmSize = ElementWidth;
         Tcg->VectorElementCount = ElementCount;
@@ -257,12 +250,8 @@ static Expected<TcgV> mapVector(TempAllocationData &TAD,
 // to env via comparison with TempAllocationData::EnvPtr.
 static Expected<TcgV> mapPointer(TempAllocationData &TAD,
                                  const AnnotationMapTy &Annotations,
-                                 FreeListVector &FreeList,
-                                 const Value *V,
-                                 uint32_t flags)
-{
-    auto *Ty = cast<PointerType>(V->getType());
-    auto *ElTy = Ty->getPointerElementType();
+                                 FreeListVector &FreeList, const Value *V,
+                                 uint32_t flags) {
     if (isa<Argument>(V)) {
         auto ArgInfoIt = TAD.Args.ArgInfoMap.find(V);
         if (ArgInfoIt != TAD.Args.ArgInfoMap.end() and
@@ -270,15 +259,15 @@ static Expected<TcgV> mapPointer(TempAllocationData &TAD,
             const auto Tcg = TcgV::makeVector(GuestPtrSize, GuestPtrSize, 1);
             return TAD.map(V, Tcg);
         } else {
-            auto IsEnv = (TAD.Args.EnvPtr.hasValue() && *TAD.Args.EnvPtr == V);
+            auto IsEnv = (TAD.Args.EnvPtr.has_value() && *TAD.Args.EnvPtr == V);
             const auto Tcg = TcgV::makeTemp(GuestPtrSize, GuestPtrSize,
                                             IsEnv ? IrEnv : IrPtr);
             return TAD.map(V, Tcg);
         }
-    } else if (isa<AllocaInst>(V)) {
+    } else if (auto *Alloca = dyn_cast<AllocaInst>(V)) {
         // `alloca`s represent stack variables in LLVM IR and return
         // pointers, we can simply map them to `IrValue`s
-        auto *IntTy = dyn_cast<IntegerType>(ElTy);
+        auto *IntTy = dyn_cast<IntegerType>(Alloca->getAllocatedType());
         if (!IntTy) {
             return mkError("alloca with unsupported type: ", V);
         }
@@ -290,19 +279,20 @@ static Expected<TcgV> mapPointer(TempAllocationData &TAD,
         const uint32_t TcgBitWidth = llvmToTcgSize(LlvmBitWidth);
 
         // find or create a new IrValue
-        Optional<TcgV> Tcg = findFreeTcgV(FreeList, TcgBitWidth, IrValue);
+        std::optional<TcgV> Tcg = findFreeTcgV(FreeList, TcgBitWidth, IrValue);
         if (Tcg) {
             return TAD.map(V, *Tcg);
         } else {
             const auto Tcg = TcgV::makeTemp(TcgBitWidth, LlvmBitWidth, IrValue);
             return TAD.map(V, Tcg);
         }
-    } else if (isa<VectorType>(ElTy)) {
-        return mapVector(TAD, Annotations, FreeList,
-                         V, cast<VectorType>(ElTy), flags);
+        //} else if (isa<VectorType>(ElTy)) {
+        //    return mapVector(TAD, Annotations, FreeList, V,
+        //    cast<VectorType>(ElTy),
+        //                     flags);
     } else {
         // Otherwise, find or create a new IrPtr of the target pointer size
-        Optional<TcgV> Tcg = findFreeTcgV(FreeList, GuestPtrSize, IrPtr);
+        std::optional<TcgV> Tcg = findFreeTcgV(FreeList, GuestPtrSize, IrPtr);
         if (Tcg) {
             return TAD.map(V, *Tcg);
         } else {
@@ -318,10 +308,8 @@ static Expected<TcgV> mapPointer(TempAllocationData &TAD,
 // the given value has already been mapped to a TcgV, return it.
 static Expected<TcgV> mapValue(TempAllocationData &Data,
                                const AnnotationMapTy &Annotations,
-                               FreeListVector &FreeList,
-                               const Value *V,
-                               uint32_t flags = 0)
-{
+                               FreeListVector &FreeList, const Value *V,
+                               uint32_t flags = 0) {
     // Return previously mapped value
     auto It = Data.Map.find(V);
     if (It != Data.Map.end()) {
@@ -334,16 +322,15 @@ static Expected<TcgV> mapValue(TempAllocationData &Data,
     } else if (isa<PointerType>(Ty)) {
         return mapPointer(Data, Annotations, FreeList, V, flags);
     } else if (isa<VectorType>(Ty)) {
-        return mapVector(Data, Annotations, FreeList,
-                         V, cast<VectorType>(Ty), flags);
+        return mapVector(Data, Annotations, FreeList, V, cast<VectorType>(Ty),
+                         flags);
     }
 
     return mkError("Unable to map value ", V);
 }
 
 static bool shouldSkipInstruction(const Instruction *const I,
-                                  bool SkipReturnMov)
-{
+                                  bool SkipReturnMov) {
     // Skip returns if we're skipping return mov's
     if (isa<ReturnInst>(I) and SkipReturnMov) {
         return true;
@@ -357,21 +344,20 @@ static bool shouldSkipInstruction(const Instruction *const I,
     if (!F) {
         return false;
     }
-    std::string Name = getDemangleFunctionName(F->getName());
+    std::string Name = getDemangledFunctionName(F->getName());
     return (Name == "__assert_fail" or Name == "g_assertion_message_expr" or
-            isa<DbgValueInst>(I) or isa<DbgLabelInst>(I) or isa<DbgDeclareInst>(I));
+            isa<DbgValueInst>(I) or isa<DbgLabelInst>(I) or
+            isa<DbgDeclareInst>(I));
 }
 
-static bool shouldSkipValue(const Value *const V)
-{
+static bool shouldSkipValue(const Value *const V) {
     return (isa<GlobalValue>(V) or isa<ConstantExpr>(V) or isa<BasicBlock>(V));
 }
 
 // Wrapper function to extract operands from GEP, call,
 // and other instruction
 static const iterator_range<User::const_op_iterator>
-getOperands(const Instruction *const I)
-{
+getOperands(const Instruction *const I) {
     switch (I->getOpcode()) {
     case Instruction::GetElementPtr:
         return cast<GetElementPtrInst>(I)->operands();
@@ -392,8 +378,7 @@ static bool isRetMapValid(Arguments &Args,
                           po_iterator<const Function *> BbEnd,
                           BasicBlock::const_reverse_iterator IBegin,
                           BasicBlock::const_reverse_iterator IEnd,
-                          const Value *RetV)
-{
+                          const Value *RetV) {
     auto BbIt = BbBegin;
     auto IIt = IBegin;
 
@@ -418,8 +403,7 @@ static bool isRetMapValid(Arguments &Args,
     return false;
 }
 
-static bool valueIsReference(const Value *V)
-{
+static bool valueIsReference(const Value *V) {
     if (auto *Call = dyn_cast<CallInst>(V)) {
         auto *F = Call->getCalledFunction();
         bool AllowCallToDecl = true;
@@ -430,12 +414,13 @@ static bool valueIsReference(const Value *V)
     return false;
 }
 
-static bool instructionClobbersArguments(const Instruction *I)
-{
+static bool instructionClobbersArguments(const Instruction *I) {
     if (auto *Call = dyn_cast<CallInst>(I)) {
         auto *F = Call->getCalledFunction();
+        const std::string Name = getDemangledFunctionName(F->getName());
         bool AllowCallToDecl = true;
-        if (AllowCallToDecl && F->isDeclaration() and !F->getName().startswith("helper")) {
+        if (AllowCallToDecl && F->isDeclaration() and
+            !compat::isFunctionQemuHelper(Name)) {
             return true;
         } else if (F->isIntrinsic()) {
             switch (F->getIntrinsicID()) {
@@ -451,33 +436,31 @@ static bool instructionClobbersArguments(const Instruction *I)
 
 static void removeDefinedVariable(TempAllocationData &Data,
                                   FreeListVector &FreeList,
-                                  const Instruction *I)
-{
-    bool IsArg = Data.Args.ArgInfoMap.find(cast<Value>(I)) !=
-        Data.Args.ArgInfoMap.end();
+                                  const Instruction *I) {
+    bool IsArg =
+        Data.Args.ArgInfoMap.find(cast<Value>(I)) != Data.Args.ArgInfoMap.end();
     auto It = Data.Map.find(cast<Value>(I));
     if (!IsArg and It != Data.Map.end() and
         !cast<Value>(I)->getType()->isVoidTy()) {
         TcgV &Tcg = It->second;
         switch (Tcg.Kind) {
-            case IrValue:
-            case IrPtr:
-            case IrPtrToOffset:
-                FreeList.push_back(Tcg);
-                break;
-            case IrConst:
-            case IrEnv:
-            case IrImmediate:
-                break;
-            default:
-                abort();
+        case IrValue:
+        case IrPtr:
+        case IrPtrToOffset:
+            FreeList.push_back(Tcg);
+            break;
+        case IrConst:
+        case IrEnv:
+        case IrImmediate:
+            break;
+        default:
+            abort();
         }
     }
 }
 
 Expected<TempAllocationData>
-allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations)
-{
+allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations) {
     TempAllocationData Data;
     FreeListVector FreeList;
 
@@ -509,24 +492,18 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations)
     }
 
     for (const Argument &Arg : F.args()) {
-        // Check if argument corresponds to Env, if so set the special
-        // EnvPtr field.
-        auto Ptr = dyn_cast<PointerType>(Arg.getType());
-        if (Ptr) {
-            auto *Struct = dyn_cast<StructType>(Ptr->getPointerElementType());
-            // TODO: Identifying Env in this way is a bit fragile to name
-            // changes in QEMU, and assumes any non-QEMU code will still adopt
-            // the CPUArchState naming convention. Better is to handle all
-            // pointer-to-struct args as env.
-            if (Struct and Struct->getName() == "struct.CPUArchState") {
-                assert(!Data.Args.EnvPtr.hasValue());
-                Data.Args.EnvPtr = &Arg;
-            }
+        // If we didn't force an argument kind via annotations, assume ArgTemp
+        auto It = Data.Args.ArgInfoMap.find(&Arg);
+        if (It == Data.Args.ArgInfoMap.end()) {
+            Data.Args.ArgInfoMap[&Arg] = ArgTemp;
         }
 
-        // If we didn't force an argument kind via annotations, assume ArgTemp
-        if (Data.Args.ArgInfoMap.find(&Arg) == Data.Args.ArgInfoMap.end()) {
-            Data.Args.ArgInfoMap[&Arg] = ArgTemp;
+        // Check if argument corresponds to Env, if so set the special
+        // EnvPtr field.
+        auto *Ptr = dyn_cast<PointerType>(Arg.getType());
+        if (Ptr and Data.Args.ArgInfoMap[&Arg] != ArgPtrToOffset) {
+            assert(!Data.Args.EnvPtr.has_value());
+            Data.Args.EnvPtr = &Arg;
         }
 
         Data.Args.Args.insert(&Arg);
@@ -604,10 +581,11 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations)
                     Value *Arg = Call->getArgOperand(0);
                     auto It = Data.Map.find(cast<Value>(&I));
                     assert(It != Data.Map.end());
-                    if (isa<Argument>(Arg) or Data.Map.find(Arg) != Data.Map.end()) {
+                    if (isa<Argument>(Arg) or
+                        Data.Map.find(Arg) != Data.Map.end()) {
                         // Propagate forward
-                        Expected<TcgV> Tcg = mapValue(Data, Annotations,
-                                                      FreeList, Arg);
+                        Expected<TcgV> Tcg =
+                            mapValue(Data, Annotations, FreeList, Arg);
                         assert(Tcg);
 
                         uint8_t LlvmSize = It->second.LlvmSize;
@@ -616,7 +594,8 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations)
                     } else {
                         // Propagate back
                         TcgV Propagated = It->second;
-                        Propagated.LlvmSize = cast<IntegerType>(Arg->getType())->getBitWidth();
+                        Propagated.LlvmSize =
+                            cast<IntegerType>(Arg->getType())->getBitWidth();
                         Data.map(Arg, It->second);
                     }
                     continue;
@@ -651,8 +630,8 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations)
                     Flags |= ForceNewValue;
                 }
 
-                Expected<TcgV> Tcg = mapValue(Data, Annotations,
-                                              FreeList, V, Flags);
+                Expected<TcgV> Tcg =
+                    mapValue(Data, Annotations, FreeList, V, Flags);
                 if (!Tcg) {
                     return Tcg.takeError();
                 }
@@ -663,7 +642,7 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations)
                 // A mapping to the return value is valid as long as
                 // an argument has not been used.  This is to prevent clobbering
                 // in the case that arguments and the return value overlap.
-                if (Data.ReturnValue.hasValue() and *Tcg == *Data.ReturnValue) {
+                if (Data.ReturnValue.has_value() and *Tcg == *Data.ReturnValue) {
                     bool Valid =
                         isRetMapValid(Data.Args, ItBb, ItBbEnd, IIt, IEnd, V);
                     if (!SeenArgUse and Valid) {
@@ -672,8 +651,8 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations)
 
                     // The mapping was not valid, erase it and assign a new one
                     Data.Map.erase(V);
-                    Expected<TcgV> Tcg = mapValue(Data, Annotations,
-                                                  FreeList, V, Flags);
+                    Expected<TcgV> Tcg =
+                        mapValue(Data, Annotations, FreeList, V, Flags);
                     if (!Tcg) {
                         return Tcg.takeError();
                     }
@@ -685,15 +664,13 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations)
             if (!AllowDestReuse) {
                 removeDefinedVariable(Data, FreeList, &I);
             }
-
         }
     }
 
     // The above only maps arguments that are actually used, make a final pass
     // over the arguments to map unused and immediate arguments.
     for (auto V : Data.Args.Args) {
-        Expected<TcgV> Arg = mapValue(Data, Annotations,
-                                      FreeList, V);
+        Expected<TcgV> Arg = mapValue(Data, Annotations, FreeList, V);
         if (!Arg) {
             return Arg.takeError();
         }

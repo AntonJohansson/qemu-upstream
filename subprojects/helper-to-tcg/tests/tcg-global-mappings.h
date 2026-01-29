@@ -22,7 +22,7 @@
 #include <stdint.h>
 
 #define _stringify(STR) #STR
-#define stringify(STR) _stringify(TR)
+#define stringify(STR) _stringify(STR)
 
 /**
  * cpu_tcg_mapping: Declarative mapping of offsets into a struct to global
