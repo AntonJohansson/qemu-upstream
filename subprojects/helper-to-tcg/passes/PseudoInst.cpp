@@ -86,9 +86,13 @@ inline std::string getMangledTypeStr(Type *Ty)
         TypeStream << "i" << IntTy->getBitWidth();
     } break;
     case Type::PointerTyID: {
+        // TODO(anjo): This one is kinda necessary to handle generic pseudo instructions on pointers
+#if LLVM_VERSION_MAJOR >= 15
+        const std::string ElementStr = "";
+#else
         auto *PtrTy = cast<PointerType>(Ty);
-        std::string ElementStr =
-            getMangledTypeStr(PtrTy->getPointerElementType());
+        const std::string ElementStr = getMangledTypeStr(PtrTy->getPointerElementType());
+#endif
         TypeStream << "p" << ElementStr;
     } break;
     default:

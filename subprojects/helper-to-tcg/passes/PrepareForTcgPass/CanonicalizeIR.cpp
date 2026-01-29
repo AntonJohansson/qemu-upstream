@@ -21,12 +21,14 @@
 #include "llvm-compat.h"
 #include "llvm/IR/PassManager.h"
 
+#include <llvm/ADT/PostOrderIterator.h>
 #include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallSet.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/Analysis/VectorUtils.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DerivedTypes.h>
+#include <llvm/IR/Dominators.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstIterator.h>
@@ -93,6 +95,8 @@ static void convertImmediateDeclCall(EraseInstVec &InstToErase, Module &M,
                                      CallInst *Call);
 static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
                                                Module &M, StoreInst *Store);
+// static void convertVecLoadBitcastToPseudoInst(EraseInstVec &InstToErase,
+//                                               Module &M, LoadInst *Load);
 static void convertICmpBrToPseudInst(LLVMContext &Context,
                                      EraseInstVec &InstToErase, Module &M,
                                      Instruction *I, BasicBlock *NextBb);
@@ -151,8 +155,9 @@ void canonicalizeIR(Module &M, ModuleAnalysisManager &MAM) {
                 convertImmediateDeclCall(InstToErase, M, Call);
                 {
 
-                    std::string Name = getDemangleFunctionName(
+                    const std::string Name = getDemangledFunctionName(
                         Call->getCalledFunction()->getName());
+                    // TODO(anjo): ??
                     if (Name == "xqci_jump_pcrel") {
                         BasicBlock *Bb = Call->getParent();
                         bool DominatesAllExits = true;
@@ -175,9 +180,11 @@ void canonicalizeIR(Module &M, ModuleAnalysisManager &MAM) {
                                 assert(Call->getNumOperands() == 2);
                                 FunctionCallee Fn = pseudoInstFunction(
                                     M, JumpPCRelConditional,
-                                    Builder.getVoidTy(), {Call->getArgOperand(0)->getType()});
+                                    Builder.getVoidTy(),
+                                    {Call->getArgOperand(0)->getType()});
                                 auto *F = cast<Function>(Fn.getCallee());
-                                auto *NewCall = Builder.CreateCall(F, {Call->getArgOperand(0)});
+                                auto *NewCall = Builder.CreateCall(
+                                    F, {Call->getArgOperand(0)});
                                 Call->replaceAllUsesWith(NewCall);
                                 InstToErase.push_back(Call);
                             }
@@ -191,6 +198,9 @@ void canonicalizeIR(Module &M, ModuleAnalysisManager &MAM) {
             if (auto *Store = dyn_cast<StoreInst>(&I)) {
                 convertVecStoreBitcastToPseudoInst(InstToErase, M, Store);
             }
+            //if (auto *Load = dyn_cast<LoadInst>(&I)) {
+            //    // convertVecLoadBitcastToPseudoInst(InstToErase, M, Load);
+            //}
         }
 
         // Perform a second pass over the instructions. Can be combined with the
@@ -421,7 +431,7 @@ static bool convertSelectICmpToMinMax(Module &M, SelectInst *Select,
     }
 
     auto Ty = Select->getType();
-    auto MaxMinF = Intrinsic::getDeclaration(&M, Intrin, {Ty});
+    auto MaxMinF = compat::Intrinsic::getOrInsertDeclaration(&M, Intrin, {Ty});
 
     IRBuilder<> Builder(Select);
     auto Call = Builder.CreateCall(MaxMinF, {ICmpOp0, ICmpOp1});
@@ -598,7 +608,7 @@ static void convertQemuLoadStoreToPseudoInst(Module &M, CallInst *Call,
                                              EraseInstVec &InstToErase,
                                              UsageCountMap &UsageMap) {
     Function *F = Call->getCalledFunction();
-    std::string Name = getDemangleFunctionName(F->getName());
+    const std::string Name = getDemangledFunctionName(F->getName());
     StringRef NameRef(Name);
     if (NameRef.consume_front("cpu_")) {
         bool IsLoad = NameRef.consume_front("ld");
@@ -680,7 +690,7 @@ static void convertQemuLoadStoreToPseudoInst(Module &M, CallInst *Call,
 // represent exceptions, and the list of sources can be expanded here.
 static void convertExceptionCallsToPseudoInst(Module &M, CallInst *Call) {
     Function *F = Call->getCalledFunction();
-    std::string Name = getDemangleFunctionName(F->getName());
+    const std::string Name = getDemangledFunctionName(F->getName());
     // NOTE: expand as needed
     if (Name == "raise_exception_ra") {
         IRBuilder<> Builder(Call);
@@ -995,8 +1005,7 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
     if (!ValueTy->isVectorTy()) {
         return;
     }
-    auto *Bitcast = cast<BitCastInst>(Store->getPointerOperand());
-    Type *PtrTy = Bitcast->getType();
+    Type *PtrTy = Store->getPointerOperandType();
     // Ensure store and binary op. are in the same basic
     // block since the op. is moved to the store.
     bool InSameBB =
@@ -1070,14 +1079,12 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
             abort();
         }
     } else if (auto *Load = dyn_cast<LoadInst>(ValueOp)) {
-        auto *PtrTy = Load->getPointerOperand()->getType();
-        auto *VecTy = cast<VectorType>(PtrTy->getPointerElementType());
+        auto *VecTy = cast<VectorType>(Load->getType());
         auto *IntTy = cast<IntegerType>(VecTy->getElementType());
         uint32_t LlvmSize = IntTy->getBitWidth();
         uint32_t VectorElements = compat::getVectorElementCount(VecTy);
         IRBuilder<> Builder(Store);
         auto *Size = Builder.getInt64(LlvmSize * VectorElements);
-        // Function *Fn = Intrinsic::getDeclaration(&M, Intrinsic::memcpy);
         Builder.CreateMemCpy(Store->getPointerOperand(),
                              Store->getPointerAlignment(M.getDataLayout()),
                              Load->getPointerOperand(),
@@ -1116,6 +1123,38 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
     }
     InstToErase.push_back(Store);
 }
+
+// For load of a vector from a bitcasted pointer, fold the bitcast and load into
+// a pseudo instruction to match post-LLVM-14 opaque pointer IR
+//
+//   %3 = bitcast i8* %1 to <NxM>*
+//   %4 = load <NxM>, <NxM>* %3
+//
+// to
+//
+//   %4 = call @VecLoad.*(%1)
+//
+// static void convertVecLoadBitcastToPseudoInst(EraseInstVec &InstToErase,
+//                                              Module &M, LoadInst *Load) {
+//    Type *LoadTy = Load->getType();
+//    if (!LoadTy->isVectorTy()) {
+//        return;
+//    }
+//    auto *Bitcast = dyn_cast<BitCastInst>(Load->getPointerOperand());
+//    if (!Bitcast) {
+//        return;
+//    }
+//    Value *PtrOp = Bitcast->getOperand(0);
+//
+//    IRBuilder<> Builder(Load);
+//    FunctionCallee Fn =
+//        pseudoInstFunction(M, VecLoad, LoadTy, {PtrOp->getType()});
+//    auto *Call = Builder.CreateCall(Fn, {PtrOp});
+//
+//    Load->replaceAllUsesWith(Call);
+//
+//    InstToErase.push_back(Load);
+//}
 
 //
 // Convert

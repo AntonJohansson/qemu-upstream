@@ -16,6 +16,7 @@
 //
 
 #include "TransformGEPs.h"
+#include "llvm-compat.h"
 #include <Error.h>
 #include <PseudoInst.h>
 
@@ -76,8 +77,7 @@ struct GepIndex {
 using GepIndices = SmallVector<GepIndex, 2>;
 
 static Expected<GepIndices> collectIndices(const DataLayout &DL,
-                                           GEPOperator *Gep)
-{
+                                           GEPOperator *Gep) {
     Type *PtrOpTy = Gep->getPointerOperandType();
     if (!PtrOpTy->isPointerTy()) {
         return mkError("GEPs on vectors are not handled!");
@@ -86,19 +86,23 @@ static Expected<GepIndices> collectIndices(const DataLayout &DL,
     auto *One = ConstantInt::get(InternalTy, 1u);
 
     GepIndices Result;
+    Type *CurrentTy = PtrOpTy;
+
+    // Handle initial pointer dereference
+    auto Begin = Gep->idx_begin();
+    {
+        CurrentTy = Gep->getSourceElementType();
+        const size_t FixedSize = compat::getTypeAllocSize(DL, CurrentTy);
+        Result.push_back(GepIndex{*Begin, FixedSize});
+        ++Begin;
+    }
 
     // NOTE: LLVM <= 11 doesn't have Gep->indices()
-    Type *CurrentTy = PtrOpTy;
-    for (auto &Arg : make_range(Gep->idx_begin(), Gep->idx_end())) {
+    for (auto &Arg : make_range(Begin, Gep->idx_end())) {
         switch (CurrentTy->getTypeID()) {
-        case Type::PointerTyID: {
-            CurrentTy = cast<PointerType>(CurrentTy)->getPointerElementType();
-            uint64_t FixedSize = DL.getTypeAllocSize(CurrentTy).getFixedSize();
-            Result.push_back(GepIndex{Arg.get(), FixedSize});
-        } break;
         case Type::ArrayTyID: {
             CurrentTy = cast<ArrayType>(CurrentTy)->getElementType();
-            uint64_t FixedSize = DL.getTypeAllocSize(CurrentTy).getFixedSize();
+            const size_t FixedSize = compat::getTypeAllocSize(DL, CurrentTy);
             Result.push_back(
                 GepIndex{Arg.get(), FixedSize, /* IsArrayAccess= */ true});
         } break;
@@ -127,8 +131,7 @@ static Expected<GepIndices> collectIndices(const DataLayout &DL,
 // it into pointer math.
 static void replaceGEPWithPointerMath(Module &M, Instruction *ParentInst,
                                       GEPOperator *Gep,
-                                      const GepIndices &Indices)
-{
+                                      const GepIndices &Indices) {
     assert(Indices.size() > 0);
     IRBuilder<> Builder(ParentInst);
     Value *PtrOp = Gep->getPointerOperand();
@@ -164,8 +167,7 @@ static void replaceGEPWithPointerMath(Module &M, Instruction *ParentInst,
 // it into pointer math.
 static void replaceGEPWithGlobalAccess(Module &M, Instruction *ParentInst,
                                        GEPOperator *Gep, uint64_t BaseOffset,
-                                       Value *ArrayIndex)
-{
+                                       Value *ArrayIndex) {
     IRBuilder<> Builder(ParentInst);
     Type *IndexTy = Type::getIntNTy(M.getContext(), 64);
     auto *ConstBaseOffset = ConstantInt::get(IndexTy, BaseOffset);
@@ -184,25 +186,15 @@ static void replaceGEPWithGlobalAccess(Module &M, Instruction *ParentInst,
 }
 
 static bool transformGEP(Module &M, const TcgGlobalMap &TcgGlobals,
+                         DenseMap<GEPOperator *, uint64_t> &GlobalAccessOffsets,
                          const GepIndices &Indices, Instruction *ParentInst,
-                         GEPOperator *Gep)
-{
-    Value *PtrOp = Gep->getPointerOperand();
-
-    bool PtrOpIsEnv = false;
-    {
-        auto *PtrTy = cast<PointerType>(PtrOp->getType());
-        auto *StructTy = dyn_cast<StructType>(PtrTy->getPointerElementType());
-        // NOTE: We are identifying the CPU state via matching the typename to
-        // CPUArchState. This is fragile to QEMU name changes, and does not
-        // play nicely with non-env structs.
-        PtrOpIsEnv = StructTy and StructTy->getName() == "struct.CPUArchState";
-    }
-
+                         GEPOperator *Gep) {
     uint64_t BaseOffset = 0;
     uint32_t NumArrayAccesses = 0;
     Value *LastArrayAccess = nullptr;
+    errs() << "Index: [";
     for (const GepIndex &Index : Indices) {
+        errs() << "(" << *Index.V << ", " << Index.Size << "), ";
         if (Index.IsArrayAccess) {
             LastArrayAccess = Index.V;
             ++NumArrayAccesses;
@@ -210,8 +202,19 @@ static bool transformGEP(Module &M, const TcgGlobalMap &TcgGlobals,
             BaseOffset += Const->getZExtValue() * Index.Size;
         }
     }
+    errs() << "]\n";
 
-    if (PtrOpIsEnv) {
+    Value *PtrOp = Gep->getPointerOperand();
+    bool IsGlobalAccess = isa<Argument>(PtrOp);
+    if (auto *Gep = dyn_cast<GEPOperator>(PtrOp)) {
+        auto It = GlobalAccessOffsets.find(Gep);
+        if (It != GlobalAccessOffsets.end()) {
+            BaseOffset += It->getSecond();
+        }
+        IsGlobalAccess = true;
+    }
+
+    if (IsGlobalAccess) {
         auto It = TcgGlobals.find(BaseOffset);
         if (It != TcgGlobals.end()) {
             // Only handle a single levels of array accesses for GEPs into
@@ -222,6 +225,7 @@ static bool transformGEP(Module &M, const TcgGlobalMap &TcgGlobals,
             }
             replaceGEPWithGlobalAccess(M, ParentInst, Gep, BaseOffset,
                                        LastArrayAccess);
+            GlobalAccessOffsets[Gep] = BaseOffset;
             return !isa<ConstantExpr>(Gep);
         }
     }
@@ -230,8 +234,7 @@ static bool transformGEP(Module &M, const TcgGlobalMap &TcgGlobals,
     return !isa<ConstantExpr>(Gep);
 }
 
-static GEPOperator *getGEPOperator(Instruction *I)
-{
+static GEPOperator *getGEPOperator(Instruction *I) {
     // If the instructions is directly a GEP, simply return it.
     auto *GEP = dyn_cast<GEPOperator>(I);
     if (GEP) {
@@ -257,9 +260,11 @@ static GEPOperator *getGEPOperator(Instruction *I)
     return nullptr;
 }
 
-void transformGEPs(Module &M, Function &F, const TcgGlobalMap &TcgGlobals)
-{
+void transformGEPs(Module &M, Function &F, const TcgGlobalMap &TcgGlobals) {
     SmallSet<Instruction *, 8> InstToErase;
+    DenseMap<GEPOperator *, uint64_t> GlobalAccessOffsets;
+
+    errs () << F << "\n";
 
     for (auto &I : instructions(F)) {
         GEPOperator *GEP = getGEPOperator(&I);
@@ -274,7 +279,8 @@ void transformGEPs(Module &M, Function &F, const TcgGlobalMap &TcgGlobals)
             abort();
         }
 
-        bool ShouldErase = transformGEP(M, TcgGlobals, Indices.get(), &I, GEP);
+        bool ShouldErase = transformGEP(M, TcgGlobals, GlobalAccessOffsets,
+                                        Indices.get(), &I, GEP);
         if (ShouldErase) {
             InstToErase.insert(&I);
         }

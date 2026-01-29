@@ -17,10 +17,10 @@
 
 #pragma once
 
-#include <llvm/ADT/Optional.h>
 #include <llvm/ADT/StringRef.h>
 
 #include <assert.h>
+#include <optional>
 #include <stdint.h>
 #include <string>
 
@@ -53,27 +53,23 @@ struct TcgV {
     bool ConstantExpression = false;
 
     static TcgV makeVector(uint32_t VectorWidthBits, uint32_t ElementWidthBits,
-                           uint32_t ElementCount)
-    {
+                           uint32_t ElementCount) {
         return TcgV("", VectorWidthBits, ElementWidthBits, ElementCount,
                     IrPtrToOffset);
     }
 
     static TcgV makeImmediate(llvm::StringRef Name, uint32_t TcgWidth,
-                              uint32_t LlvmWidth)
-    {
+                              uint32_t LlvmWidth) {
         return TcgV(Name.str(), TcgWidth, LlvmWidth, 1, IrImmediate);
     }
 
-    static TcgV makeTemp(uint32_t TcgWidth, uint32_t LlvmWidth, TcgVKind Kind)
-    {
+    static TcgV makeTemp(uint32_t TcgWidth, uint32_t LlvmWidth, TcgVKind Kind) {
         return TcgV("", TcgWidth, LlvmWidth, 1, Kind);
     }
 
     static TcgV makeConstantExpression(llvm::StringRef Expression,
                                        uint32_t TcgWidth, uint32_t LlvmWidth,
-                                       TcgVKind Kind)
-    {
+                                       TcgVKind Kind) {
         llvm::errs() << TcgWidth << "\n";
         llvm::errs() << LlvmWidth << "\n";
         TcgV Tcg(Expression.str(), TcgWidth, LlvmWidth, 1, Kind);
@@ -86,8 +82,7 @@ struct TcgV {
     TcgV(std::string Name, uint32_t TcgSize, uint32_t LlvmSize,
          uint32_t VectorElementCount, TcgVKind Kind)
         : Id(VarIndex++), Name(Name), TcgSize(TcgSize), LlvmSize(LlvmSize),
-          VectorElementCount(VectorElementCount), Kind(Kind)
-    {
+          VectorElementCount(VectorElementCount), Kind(Kind) {
         assert(verifySize());
     }
 
@@ -105,8 +100,7 @@ struct TcgV {
     // So we try to fit the variables in the smallest possible TcgSize,
     // with the exception of booleans which need to able to be 64-bit
     // when dealing with conditions.
-    bool verifySize()
-    {
+    bool verifySize() {
         return (LlvmSize == 1 || LlvmSize == 8 || LlvmSize == 16 ||
                 LlvmSize == 32 || LlvmSize == 64) &&
                (LlvmSize <= TcgSize);
@@ -116,13 +110,11 @@ struct TcgV {
     bool operator!=(const TcgV &Other) const { return !operator==(Other); }
 };
 
-inline uint64_t llvmToTcgSize(uint64_t LlvmSize)
-{
+inline uint64_t llvmToTcgSize(uint64_t LlvmSize) {
     return (LlvmSize <= 32) ? 32 : 64;
 }
 
-inline uint32_t vectorSizeInBytes(const TcgV &Vec)
-{
+inline uint32_t vectorSizeInBytes(const TcgV &Vec) {
     assert(Vec.Kind == IrPtrToOffset);
     return Vec.LlvmSize * Vec.VectorElementCount / 8;
 }
@@ -133,5 +125,5 @@ struct TcgBinOp {
 
 struct TcgVecBinOp {
     std::string Code;
-    llvm::Optional<uint32_t> RequiredOp2Size;
+    std::optional<uint32_t> RequiredOp2Size;
 };
