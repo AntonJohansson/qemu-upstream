@@ -28,11 +28,16 @@ bool EmittedVectorMem = false;
 namespace tcg
 {
 
-// Constant used to represent the MMU INDEX for all memory operations.
-// get_tb_mmu_index is a function assumed to be defined by the target.
-//static const TcgV MmuIndex =
-//    TcgV::makeImmediate(MmuIndexFunction + "(tcg_ctx->gen_tb->flags)", 32, 32);
-static const TcgV MmuIndex = TcgV::makeImmediate("ctx->mem_idx", 32, 32);
+// Function returning a TcgV representing the current MMU index.
+// Needed for memory operations.
+static const TcgV mmuindex() {
+    if (ForwardContext) {
+        return TcgV::makeImmediate("ctx->mem_idx", 32, 32);
+    } else {
+        return TcgV::makeImmediate(MmuIndexFunction + "(tcg_ctx->gen_tb->flags)", 32, 32);
+    }
+}
+
 
 void resetNameIndices()
 {
@@ -525,7 +530,7 @@ void genQemuLoad(raw_ostream &Out, const TcgV &Dst, const TcgV &Ptr,
     assert(Ptr.Kind != IrImmediate);
     const auto MPtr = materialize(Ptr);
     Out << "tcg_gen_qemu_ld_i" << (int)Dst.TcgSize << "(";
-    emitArgListTcg(Out, {Dst, MPtr, MmuIndex});
+    emitArgListTcg(Out, {Dst, MPtr, mmuindex()});
     Out << ", " << MemOpStr << ");\n";
 }
 
@@ -536,7 +541,7 @@ void genQemuStore(raw_ostream &Out, const TcgV &Ptr, const TcgV &Src,
     assert(Ptr.Kind != IrImmediate);
     const auto MPtr = materialize(Ptr);
     Out << "tcg_gen_qemu_st_i" << (int)Src.TcgSize << "(";
-    emitArgListTcg(Out, {Src, MPtr, MmuIndex});
+    emitArgListTcg(Out, {Src, MPtr, mmuindex()});
     Out << ", " << MemOpStr << ");\n";
 }
 
