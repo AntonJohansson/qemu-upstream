@@ -31,11 +31,11 @@
 #include <llvm/Analysis/LoopAnalysisManager.h>
 #include <llvm/Analysis/TargetTransformInfo.h>
 #include <llvm/CodeGen/BasicTTIImpl.h>
+#include <llvm/IR/Dominators.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/PassManager.h>
 #include <llvm/IR/Verifier.h>
-#include <llvm/IR/Dominators.h>
 #include <llvm/IRReader/IRReader.h>
 #include <llvm/InitializePasses.h>
 #include <llvm/Linker/Linker.h>
@@ -113,32 +113,36 @@ cl::opt<bool>
                               cl::desc("Abort translation on first failure"),
                               cl::init(false), cl::cat(Cat));
 
-cl::opt<bool>
-    StaticOutput("static-output",
-                cl::desc("Statically define output functions"),
-                cl::init(false), cl::cat(Cat));
+cl::opt<bool> StaticOutput("static-output",
+                           cl::desc("Statically define output functions"),
+                           cl::init(false), cl::cat(Cat));
 
-cl::opt<bool>
-    OutputDispatcher("output-dispatcher",
-                cl::desc("Outputs a dispatcher mapping helper calls to generated code"),
-                cl::init(false), cl::cat(Cat));
+cl::opt<bool> OutputDispatcher(
+    "output-dispatcher",
+    cl::desc("Outputs a dispatcher mapping helper calls to generated code"),
+    cl::init(false), cl::cat(Cat));
 
 cl::opt<bool>
     AllowDeclCall("allow-decl-call",
-                cl::desc("Forward calls to declared functions to output"),
-                cl::init(false), cl::cat(Cat));
+                  cl::desc("Forward calls to declared functions to output"),
+                  cl::init(false), cl::cat(Cat));
 
-cl::opt<bool>
-    ForwardContext("forward-context",
-                cl::desc("Pass a DisasContext struct to all translated functions and calls"),
-                cl::init(false), cl::cat(Cat));
+cl::opt<bool> ForwardContext(
+    "forward-context",
+    cl::desc(
+        "Pass a DisasContext struct to all translated functions and calls"),
+    cl::init(false), cl::cat(Cat));
+
+cl::opt<bool> EmitVectorPreamble(
+    "emit-vector-preamble",
+    cl::desc("Emits functions and memory necessary for vector temporaries"),
+    cl::init(false), cl::cat(Cat));
 
 // Define a TargetTransformInfo (TTI) subclass, this allows for overriding
 // common per-llvm-target information expected by other LLVM passes, such
 // as the width of the largest scalar/vector registers.  Needed for consistent
 // behaviour across different hosts.
-class TcgTTI : public BasicTTIImplBase<TcgTTI>
-{
+class TcgTTI : public BasicTTIImplBase<TcgTTI> {
     friend class BasicTTIImplBase<TcgTTI>;
 
     // We need to provide ST, TLI, getST(), getTLI()
@@ -154,13 +158,10 @@ class TcgTTI : public BasicTTIImplBase<TcgTTI>
     // match that architechture.
     TcgTTI(TargetMachine *TM, Function const &F)
         : BasicTTIImplBase(TM, F.getParent()->getDataLayout()),
-          ST(TM->getSubtargetImpl(F)), TLI(ST->getTargetLowering())
-    {
-    }
+          ST(TM->getSubtargetImpl(F)), TLI(ST->getTargetLowering()) {}
 
 #if LLVM_VERSION_MAJOR >= 13
-    TypeSize getRegisterBitWidth(TargetTransformInfo::RegisterKind K) const
-    {
+    TypeSize getRegisterBitWidth(TargetTransformInfo::RegisterKind K) const {
         switch (K) {
         case TargetTransformInfo::RGK_Scalar:
             // We pretend we always support 64-bit registers
@@ -175,8 +176,7 @@ class TcgTTI : public BasicTTIImplBase<TcgTTI>
         }
     }
 #else
-    unsigned getRegisterBitWidth(bool Vector) const
-    {
+    unsigned getRegisterBitWidth(bool Vector) const {
         if (Vector) {
             return 2048;
         } else {
@@ -186,8 +186,7 @@ class TcgTTI : public BasicTTIImplBase<TcgTTI>
 #endif
 };
 
-int main(int argc, char **argv)
-{
+int main(int argc, char **argv) {
     InitLLVM X(argc, argv);
     cl::HideUnrelatedOptions(Cat);
 
@@ -227,10 +226,15 @@ int main(int argc, char **argv)
     // Register our TargetIrAnalysis pass using our own TTI
     FAM.registerPass([&] {
         return TargetIRAnalysis(
-            [&](const Function &F) { return TcgTTI(TM, F); });
+            [&TM](const Function &F) -> TargetIRAnalysis::Result {
+                return compat::makeTTI<TcgTTI>(TM, F);
+            });
     });
-    // We need to specifically add the aliasing pipeline for LLVM <= 13
+
+#if LLVM_VERSION_MAJOR <= 13
+    // We need to manually add the aliasing pipeline for LLVM <= 13
     FAM.registerPass([&] { return PB.buildDefaultAAPipeline(); });
+#endif
 
     // Register other default LLVM Analyses
     PB.registerFunctionAnalyses(FAM);
