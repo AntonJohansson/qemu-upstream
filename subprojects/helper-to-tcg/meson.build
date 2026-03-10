@@ -35,7 +35,7 @@ version = run_command(llvm_config, '--version').stdout().strip()
 version_major = version.split('.')[0].to_int()
 
 # Check LLVM version manually
-if version_major < 10 or version_major > 20
+if version_major < 10 or version_major > 21
     error('LLVM version', version, 'not supported.')
 endif
 
