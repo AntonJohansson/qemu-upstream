@@ -246,7 +246,7 @@ static void replaceRetaddrWithUndef(Module &M) {
     // not reprensentable in TCG.
     SmallVector<RetAddrReplaceInfo, 24> UsesToReplace;
     Function *Retaddr =
-        compat::Intrinsic::getOrInsertDeclaration(&M, Intrinsic::returnaddress);
+        compat::Intrinsic::getOrInsertDeclaration(&M, Intrinsic::returnaddress, {});
     // Loop over all calls to llvm.returnaddress
     for (auto *CallUser : Retaddr->users()) {
         auto *Call = dyn_cast<CallInst>(CallUser);
