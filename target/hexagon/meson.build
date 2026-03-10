@@ -333,6 +333,7 @@ if helper_to_tcg_enabled
                   '--temp-vector-block=tmp_vmem',
                   '--mmu-index-function=get_tb_mmu_index',
                   '--tcg-global-mappings=tcg_global_mappings',
+                  '--emit-vector-preamble',
                   '--output-source=@OUTPUT0@',
                   '--output-header=@OUTPUT1@',
                   '--output-enabled=@OUTPUT2@',
