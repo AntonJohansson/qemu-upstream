@@ -40,3 +40,4 @@ extern llvm::cl::opt<bool> StaticOutput;
 extern llvm::cl::opt<bool> OutputDispatcher;
 extern llvm::cl::opt<bool> AllowDeclCall;
 extern llvm::cl::opt<bool> ForwardContext;
+extern llvm::cl::opt<bool> EmitVectorPreamble;
