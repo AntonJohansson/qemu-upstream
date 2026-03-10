@@ -1312,6 +1312,10 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
 
                 PseudoInst PInst = getPseudoInstFromCall(Call);
 
+                errs() << "CALL: " << StrippedName << "\n";
+                errs() << "CALL: " << *Call << "\n";
+                errs() << *Call->getParent()->getParent() << "\n";
+
                 if (F->isIntrinsic()) {
                     if (!translateIntrinsicCall(Out, Call, F, Args, Mapper)) {
                         return mkError("Unable to map intrinsic: ", Call);
@@ -1347,8 +1351,7 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                     if (!MaybeRes) {
                         return MaybeRes.takeError();
                     }
-                    tcg::genExtract(Out, true, *MaybeRes, Args[0], Args[1],
-                                    Args[2]);
+                    tcg::genExtract(Out, true, *MaybeRes, Args[0], TcgV::makeImmediate("0", 32, 32), Args[1]);
                 } else if (StrippedName == "deposit32") {
                     Expected<TcgV> MaybeRes = mapCallReturnValue(Mapper, Call);
                     if (!MaybeRes) {
@@ -1410,7 +1413,7 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                         }
 
                         for (unsigned i = 0; i < Args.size(); ++i) {
-                            Out << tcg::getName(Args[i]);
+                            Out << tcg::getName(tcg::materialize(Args[i]));
                             if (i < Args.size() - 1) {
                                 Out << ", ";
                             }
@@ -1446,7 +1449,7 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                             for (const Annotation &Ann : It->second) {
                                 if (Ann.Kind == AnnotationKind::Immediate) {
                                     for (uint32_t i : Ann.ArgIndices) {
-                                        assert(i < F->arg_size());
+                                        assert(i < Args.size());
                                         ArgIsImm[i] = true;
                                     }
                                 }
@@ -1801,8 +1804,14 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
     OutSource << "#include \"tcg/tcg-op-gvec.h\"\n";
     OutSource << "#include \"tcg/tcg.h\"\n";
     OutSource << "#include \"exec/helper-gen.h\"\n";
+    if (ForwardContext) {
+        OutSource << "#include \"translate.h\"\n";
+    }
     if (!StaticOutput) {
         OutSource << "#include \"tcg/tcg-global-mappings.h\"\n";
+    }
+    if (MmuIndexFunction.size() > 0) {
+        OutSource << "#include \"exec/translation-block.h\"";
     }
     OutSource << '\n';
 
@@ -1826,7 +1835,15 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
     }
 
     // TODO(anjo): Only emit if we need vectors
-    // c::emitVectorPreamble(OutSource);
+    if (EmitVectorPreamble) {
+        c::emitVectorPreamble(OutSource);
+    }
+
+    if (ForwardContext) {
+        OutHeader << "struct DisasContext;\n";
+        OutHeader << "typedef struct DisasContext DisasContext;\n";
+        OutSource << "#include \"translate.h\"\n";
+    }
 
     // Emit translated functions
     for (auto &TF : TranslatedFunctions) {
