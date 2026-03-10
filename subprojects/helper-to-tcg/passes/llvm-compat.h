@@ -30,6 +30,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/PassManager.h>
 #include <llvm/IR/Intrinsics.h>
+#include <llvm/Analysis/TargetTransformInfo.h>
 
 #if LLVM_VERSION_MAJOR > 11
 #include <llvm/Transforms/Utils/UnifyFunctionExitNodes.h>
@@ -90,11 +91,27 @@ size_t getTypeAllocSize(const llvm::DataLayout &DL, llvm::Type *Ty);
 bool isFunctionQemuHelper(llvm::StringRef Name);
 bool isFunctionQemuLoadStore(llvm::StringRef Name);
 
+// LLVM 21 moved to initializing a TargetTransformInfo via unique_ptr,
+// instead of by value.
+template<typename T>
+auto makeTTI(llvm::TargetMachine *TM, const llvm::Function &F) {
+    // Use explicit TargetTransformInfo() contructor
+#if LLVM_VERSION_MAJOR >= 21
+    return llvm::TargetTransformInfo(std::make_unique<T>(TM, F));
+#else
+    return llvm::TargetTransformInfo(T(TM, F));
+#endif
+}
+
+// Note, since constexpr auto is used to alias a function, default
+// arguments won't work.
+//
+// LLVM 20 deprecated getDeclaration() in favour of getOrInsertDeclaration()
 namespace Intrinsic {
 #if LLVM_VERSION_MAJOR >= 20
-using getOrInsertDeclaration = llvm::Intrinsic::getOrInsertDeclaration;
+constexpr auto getOrInsertDeclaration = llvm::Intrinsic::getOrInsertDeclaration;
 #else
-using getOrInsertDeclaration = llvm::Intrinsic::getDeclaration;
+constexpr auto getOrInsertDeclaration = llvm::Intrinsic::getDeclaration;
 #endif
 } // namespace Intrinsic
 

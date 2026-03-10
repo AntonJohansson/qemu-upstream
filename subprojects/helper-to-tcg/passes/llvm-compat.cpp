@@ -79,11 +79,19 @@ llvm::TargetMachine *getTargetMachine(llvm::Triple &TheTriple) {
     auto Level = llvm::CodeGenOpt::Aggressive;
 #endif
 
+#if LLVM_VERSION_MAJOR >= 21
+    return TheTarget->createTargetMachine(
+        llvm::Triple(TheTriple.getTriple()), llvm::codegen::getCPUStr(),
+        llvm::codegen::getFeaturesStr(), Options,
+        llvm::codegen::getExplicitRelocModel(),
+        llvm::codegen::getExplicitCodeModel(), Level);
+#else 
     return TheTarget->createTargetMachine(
         TheTriple.getTriple(), llvm::codegen::getCPUStr(),
         llvm::codegen::getFeaturesStr(), Options,
         llvm::codegen::getExplicitRelocModel(),
         llvm::codegen::getExplicitCodeModel(), Level);
+#endif
 }
 
 //
