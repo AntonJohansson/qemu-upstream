@@ -594,8 +594,10 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations) {
                     } else {
                         // Propagate back
                         TcgV Propagated = It->second;
-                        Propagated.LlvmSize =
-                            cast<IntegerType>(Arg->getType())->getBitWidth();
+                        // TODO(anjo): Nasty
+                        if (auto *IntTy = dyn_cast<IntegerType>(Arg->getType())) {
+                            Propagated.LlvmSize = IntTy->getBitWidth();
+                        }
                         Data.map(Arg, It->second);
                     }
                     continue;
