@@ -316,7 +316,7 @@ int main(int argc, char **argv) {
                            OutLog.os(), OutputHeaderFile, Annotations,
                            TcgGlobals));
 
-    MPM.run(*M, MAM);
+    MPM.run(*M.get(), MAM);
 
     OutSource.keep();
     OutHeader.keep();
