@@ -20,11 +20,11 @@
 #include <llvm/ADT/StringRef.h>
 
 #include <assert.h>
-#include <optional>
 #include <stdint.h>
 #include <string>
 
 enum TcgVKind : uint8_t {
+    IrInvalid,
     IrValue,
     IrConst,
     IrEnv,
@@ -41,16 +41,17 @@ enum TcgVKind : uint8_t {
 extern uint32_t VarIndex;
 
 struct TcgV {
-    uint16_t Id;
-    std::string Name;
+    uint16_t Id = 0;
+    std::string Name = "";
 
-    uint32_t TcgSize;
-    uint8_t LlvmSize;
-    uint8_t VectorElementCount;
+    uint32_t TcgSize = 0;
+    uint8_t LlvmSize = 0;
+    uint8_t VectorElementCount = 0;
 
-    TcgVKind Kind;
+    TcgVKind Kind = IrInvalid;
 
     bool ConstantExpression = false;
+    bool HasName = false;
 
     static TcgV makeVector(uint32_t VectorWidthBits, uint32_t ElementWidthBits,
                            uint32_t ElementCount) {
@@ -70,14 +71,14 @@ struct TcgV {
     static TcgV makeConstantExpression(llvm::StringRef Expression,
                                        uint32_t TcgWidth, uint32_t LlvmWidth,
                                        TcgVKind Kind) {
-        llvm::errs() << TcgWidth << "\n";
-        llvm::errs() << LlvmWidth << "\n";
         TcgV Tcg(Expression.str(), TcgWidth, LlvmWidth, 1, Kind);
         Tcg.ConstantExpression = true;
         return Tcg;
     }
 
     static TcgV makeLabel() { return TcgV("", 32, 32, 1, IrLabel); }
+
+    TcgV() = default;
 
     TcgV(std::string Name, uint32_t TcgSize, uint32_t LlvmSize,
          uint32_t VectorElementCount, TcgVKind Kind)
@@ -118,12 +119,3 @@ inline uint32_t vectorSizeInBytes(const TcgV &Vec) {
     assert(Vec.Kind == IrPtrToOffset);
     return Vec.LlvmSize * Vec.VectorElementCount / 8;
 }
-
-struct TcgBinOp {
-    std::string Code;
-};
-
-struct TcgVecBinOp {
-    std::string Code;
-    std::optional<uint32_t> RequiredOp2Size;
-};
