@@ -78,6 +78,7 @@ def generate_llvm_ir(
         "-Wold-style-declaration",
         "-Wno-psabi",
         "-Wshadow=local",
+        "-c",
     }
 
     # Remove
@@ -103,6 +104,7 @@ def generate_llvm_ir(
         "-emit-llvm",
         "-DHELPER_TO_TCG",
         "-O0",
+        "-g",
         "-Xclang",
         "-disable-O0-optnone",
     ]
