@@ -95,8 +95,8 @@ static void convertImmediateDeclCall(EraseInstVec &InstToErase, Module &M,
                                      CallInst *Call);
 static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
                                                Module &M, StoreInst *Store);
-// static void convertVecLoadBitcastToPseudoInst(EraseInstVec &InstToErase,
-//                                               Module &M, LoadInst *Load);
+//static void contertVecLoadToIdentity(EraseInstVec &InstToErase,
+//                                     Module &M, LoadInst *Load);
 static void convertICmpBrToPseudInst(LLVMContext &Context,
                                      EraseInstVec &InstToErase, Module &M,
                                      Instruction *I, BasicBlock *NextBb);
@@ -199,7 +199,7 @@ void canonicalizeIR(Module &M, ModuleAnalysisManager &MAM) {
                 convertVecStoreBitcastToPseudoInst(InstToErase, M, Store);
             }
             //if (auto *Load = dyn_cast<LoadInst>(&I)) {
-            //    // convertVecLoadBitcastToPseudoInst(InstToErase, M, Load);
+            //    convertVecLoadToIdentity(InstToErase, M, Load);
             //}
         }
 
@@ -633,20 +633,22 @@ static void convertQemuLoadStoreToPseudoInst(Module &M, CallInst *Call,
                 abort();
             }
 
-            uint8_t Endianness = 0; // unknown
-            if (Size > 1) {
-                NameRef = NameRef.drop_front(2);
-                switch (NameRef[0]) {
-                case 'l':
-                    Endianness = 1;
-                    break;
-                case 'b':
-                    Endianness = 2;
-                    break;
-                default:
-                    abort();
-                }
-            }
+            uint8_t Endianness = 1; // unknown
+            // if (Size > 1) {
+            //     NameRef = NameRef.drop_front(2);
+            //     switch (NameRef[0]) {
+            //     case 'l':
+            //         Endianness = 1;
+            //         break;
+            //     case 'b':
+            //         Endianness = 2;
+            //         break;
+            //     default:
+            // errs() << "ABORT 5\n";
+            // fflush(stderr);
+            //         abort();
+            //     }
+            // }
 
             IRBuilder<> Builder(Call);
             Value *AddrOp = Call->getArgOperand(1);
@@ -1090,6 +1092,10 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
                              Load->getPointerOperand(),
                              Load->getPointerAlignment(M.getDataLayout()),
                              Size);
+        // Remove load if possible, won't get cleaned up by DCE
+        if (Load->hasOneUse()) {
+            InstToErase.push_back(cast<Instruction>(Load));
+        }
     } else {
         Instruction *Inst = cast<Instruction>(ValueOp);
 
@@ -1102,7 +1108,12 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
         IRBuilder<> Builder(Store);
         SmallVector<Type *, 8> ArgTys;
         SmallVector<Value *, 8> Args;
+        auto SizeTy = Type::getInt8Ty(M.getContext());
+        ArgTys.push_back(Type::getInt8Ty(M.getContext()));
         ArgTys.push_back(PtrTy);
+        Args.push_back(ConstantInt::get(
+            SizeTy,
+            cast<VectorType>(ValueTy)->getElementType()->getIntegerBitWidth()));
         Args.push_back(PtrOp);
         for (uint8_t I = 0; I < ArgCount - 1; ++I) {
             Value *Op = Inst->getOperand(I);
@@ -1134,12 +1145,13 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
 //
 //   %4 = call @VecLoad.*(%1)
 //
-// static void convertVecLoadBitcastToPseudoInst(EraseInstVec &InstToErase,
-//                                              Module &M, LoadInst *Load) {
+// static void convertVecLoadToIdentity(EraseInstVec &InstToErase,
+//                                      Module &M, LoadInst *Load) {
 //    Type *LoadTy = Load->getType();
 //    if (!LoadTy->isVectorTy()) {
 //        return;
 //    }
+//
 //    auto *Bitcast = dyn_cast<BitCastInst>(Load->getPointerOperand());
 //    if (!Bitcast) {
 //        return;
@@ -1240,7 +1252,7 @@ static void convertICmpBrToPseudInst(LLVMContext &Context,
         //
         // We need to keep the BB of the true branch alive
         // so that we can iterate over the CFG as usual
-        // using LLVM. Or custom "opcode" @brcond is not an
+        // using LLVM. Our custom "opcode" @Brcond is not an
         // actual branch, so LLVM does not understand that
         // we can branch to the true branch.
         //
