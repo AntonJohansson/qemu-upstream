@@ -67,11 +67,7 @@ inline std::string getMangledTypeStr(Type *Ty)
         std::string ElementStr = getMangledTypeStr(ArrayTy->getElementType());
         TypeStream << "a" << ArrayTy->getNumElements() << "x" << ElementStr;
     } break;
-#if LLVM_VERSION_MAJOR >= 11
     case Type::FixedVectorTyID: {
-#else
-    case Type::VectorTyID: {
-#endif
         auto *VecTy = cast<VectorType>(Ty);
         uint32_t ElementCount = compat::getVectorElementCount(VecTy);
         std::string ElementStr = getMangledTypeStr(VecTy->getElementType());
@@ -86,14 +82,7 @@ inline std::string getMangledTypeStr(Type *Ty)
         TypeStream << "i" << IntTy->getBitWidth();
     } break;
     case Type::PointerTyID: {
-        // TODO(anjo): This one is kinda necessary to handle generic pseudo instructions on pointers
-#if LLVM_VERSION_MAJOR >= 15
-        const std::string ElementStr = "";
-#else
-        auto *PtrTy = cast<PointerType>(Ty);
-        const std::string ElementStr = getMangledTypeStr(PtrTy->getPointerElementType());
-#endif
-        TypeStream << "p" << ElementStr;
+        TypeStream << "p";
     } break;
     default:
         abort();
