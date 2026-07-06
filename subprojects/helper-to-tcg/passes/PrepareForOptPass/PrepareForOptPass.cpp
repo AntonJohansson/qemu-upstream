@@ -100,19 +100,8 @@ static void collectAnnotations(Module &M, AnnotationMapTy &ResultAnnotations) {
 
         Function *F = nullptr;
         ConstantDataArray *AnnData = nullptr;
-#if LLVM_VERSION_MAJOR >= 15
         F = cast<Function>(Struct->getOperand(0));
         AnnData = cast<ConstantDataArray>(Struct->getOperand(1)->getOperand(0));
-#else
-        Constant *UseOfF = Struct->getOperand(0);
-        if (isa<UndefValue>(UseOfF)) {
-            continue;
-        }
-        F = cast<Function>(UseOfF->getOperand(0));
-        auto *AnnVar =
-            cast<GlobalVariable>(Struct->getOperand(1)->getOperand(0));
-        AnnData = cast<ConstantDataArray>(AnnVar->getOperand(0));
-#endif
 
         StringRef AnnStr = AnnData->getAsString();
         AnnStr = AnnStr.substr(0, AnnStr.size() - 1);
