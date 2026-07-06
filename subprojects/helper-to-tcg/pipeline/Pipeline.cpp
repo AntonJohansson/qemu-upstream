@@ -21,7 +21,7 @@
 #include "backend/TcgGenPass.h"
 #include "llvm-compat.h"
 
-#if LLVM_VERSION_MAJOR <= 15
+#if LLVM_VERSION_MAJOR == 15
 #include <llvm/ADT/Triple.h>
 #else
 #include <llvm/TargetParser/Triple.h>
@@ -160,7 +160,6 @@ class TcgTTI : public BasicTTIImplBase<TcgTTI> {
         : BasicTTIImplBase(TM, F.getParent()->getDataLayout()),
           ST(TM->getSubtargetImpl(F)), TLI(ST->getTargetLowering()) {}
 
-#if LLVM_VERSION_MAJOR >= 13
     TypeSize getRegisterBitWidth(TargetTransformInfo::RegisterKind K) const {
         switch (K) {
         case TargetTransformInfo::RGK_Scalar:
@@ -175,15 +174,6 @@ class TcgTTI : public BasicTTIImplBase<TcgTTI> {
             abort();
         }
     }
-#else
-    unsigned getRegisterBitWidth(bool Vector) const {
-        if (Vector) {
-            return 2048;
-        } else {
-            return 64;
-        }
-    }
-#endif
 };
 
 int main(int argc, char **argv) {
@@ -231,11 +221,6 @@ int main(int argc, char **argv) {
             });
     });
 
-#if LLVM_VERSION_MAJOR <= 13
-    // We need to manually add the aliasing pipeline for LLVM <= 13
-    FAM.registerPass([&] { return PB.buildDefaultAAPipeline(); });
-#endif
-
     // Register other default LLVM Analyses
     PB.registerFunctionAnalyses(FAM);
     PB.registerModuleAnalyses(MAM);
@@ -256,8 +241,6 @@ int main(int argc, char **argv) {
         FunctionPassManager FPM;
 #if LLVM_VERSION_MAJOR >= 16
         FPM.addPass(SROAPass(SROAOptions::ModifyCFG));
-#elif LLVM_VERSION_MAJOR < 14
-        FPM.addPass(SROA());
 #else
         FPM.addPass(SROAPass());
 #endif
