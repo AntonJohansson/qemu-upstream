@@ -330,6 +330,7 @@ if helper_to_tcg_enabled
         input: [ll],
         depends: [helper_to_tcg_pipeline, analyze_funcs_generated, helper_funcs_generated, helper_protos_generated],
         command: [helper_to_tcg_pipeline,
+                  '--output-dispatcher',
                   '--temp-vector-block=tmp_vmem',
                   '--mmu-index-function=get_tb_mmu_index',
                   '--tcg-global-mappings=tcg_global_mappings',
