@@ -24,9 +24,9 @@ if host_os == 'linux'
   contrib_plugins += 'dlcall.c'
 endif
 
-if 'cpp' in all_languages
-  contrib_plugins += 'cpp.cpp'
-endif
+#if 'cpp' in all_languages
+#  contrib_plugins += 'cpp.cpp'
+#endif
 
 t = []
 if get_option('plugins')
