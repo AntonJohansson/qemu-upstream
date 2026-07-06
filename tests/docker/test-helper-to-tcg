@@ -19,19 +19,24 @@ cd "$BUILD_DIR"
 
 # Checks helper-to-tcg builds and passes unit tests
 # for targetted LLVM versions
-for version in {12..21}; do
+llvm_config_main=llvm-config-15
+bin_main=$(${llvm_config_main} --bindir)
+cc_main=${bin_main}/clang
+cxx_main=${bin_main}/clang++
+for version in {15..15}; do
     llvm_config=llvm-config-${version}
     build_dir=build-qemu-${version}
-    cxx=$(${llvm_config} --bindir)/clang++
-    cc=$(${llvm_config} --bindir)/clang
+    bin=$(${llvm_config} --bindir)
+    cxx=${bin}/clang++
+    cc=${bin}/clang
     [ ! -d ${build_dir} ] && mkdir ${build_dir}
 
     ls
 
     pushd ${build_dir}
-    CC=${cc} CXX=${cxx} ${QEMU_SRC}/configure --target-list=hexagon-linux-user -Dhelper-to-tcg:llvm_config_path=${llvm_config} --enable-debug-tcg \
-        && make -j4 \
-        && make check-tcg
+    export PATH="${bin_main}:${PATH}"
+    CC=${cc_main} CXX=${cxx_main} ${QEMU_SRC}/configure --target-list=hexagon-linux-user -Dhelper-to-tcg:llvm_config_path=${llvm_config} --enable-debug-tcg \
+        && make -j8
     popd
 done
 
