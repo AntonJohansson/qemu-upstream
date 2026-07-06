@@ -20,6 +20,7 @@
 #include "Demangle.h"
 #include "Error.h"
 #include "FunctionAnnotation.h"
+#include "DebugInfo.h"
 #include "PseudoInst.h"
 #include "TcgEmit.h"
 #include "TcgTempAllocationPass.h"
@@ -27,7 +28,6 @@
 #include "llvm-compat.h"
 
 #include <algorithm> // For std::swap
-#include <optional>
 
 #include <llvm/ADT/PostOrderIterator.h>
 #include <llvm/ADT/SmallBitVector.h>
@@ -51,7 +51,7 @@ using namespace llvm;
 class TcgSizeAdapter {
     raw_ostream &Out;
     const TcgV Orig;
-    std::optional<TcgV> Adapted;
+    TcgV Adapted;
 
   public:
     TcgSizeAdapter(raw_ostream &Out, const TcgV Orig) : Out(Out), Orig(Orig) {}
@@ -59,24 +59,24 @@ class TcgSizeAdapter {
     const TcgV get(uint32_t Size) {
         if (Orig.Kind == IrImmediate or (Orig.TcgSize == Size)) {
             return Orig;
-        } else if (!Adapted.has_value()) {
+        } else if (Adapted.Kind == IrInvalid) {
             initAdapted(Size);
         }
-        return *Adapted;
+        return Adapted;
     }
 
   private:
     void initAdapted(uint32_t Size) {
-        assert(!Adapted.has_value());
+        assert(Adapted.Kind == IrInvalid);
         assert((Size == 32 and Orig.TcgSize == 64) or
                (Size == 64 and Orig.TcgSize == 32));
 
         Adapted = TcgV::makeTemp(Size, Orig.LlvmSize, Orig.Kind);
-        tcg::defineNewTemp(Out, *Adapted);
+        tcg::defineNewTemp(Out, Adapted);
         if (Size == 32) {
-            tcg::genExtrlI64I32(Out, *Adapted, Orig);
+            tcg::genExtrlI64I32(Out, Adapted, Orig);
         } else {
-            tcg::genExtuI32I64(Out, *Adapted, Orig);
+            tcg::genExtuI32I64(Out, Adapted, Orig);
         }
     }
 };
@@ -90,11 +90,13 @@ class Mapper {
     SmallBitVector HasBeenDefined;
 
     const TempAllocationData &TAD;
+    const DebugInfoMapTy &DebugInfo;
 
   public:
     Mapper(raw_ostream &Out, const TcgGlobalMap &TcgGlobals, const Module &M,
-           const TempAllocationData &TAD)
-        : Out(Out), TAD(TAD) {
+           const TempAllocationData &TAD,
+           const DebugInfoMapTy &DebugInfo)
+        : Out(Out), TAD(TAD), DebugInfo(DebugInfo) {
         // Default to size of previously mapped TcgVs
         HasBeenDefined.resize(TAD.Map.size());
     }
@@ -139,21 +141,20 @@ class Mapper {
         }
 
         auto It = TAD.Map.find(V);
-        if (It == TAD.Map.end()) {
-            return mkError("Unable to map value: ", V);
-        }
-
-        const TcgV Tcg = It->second;
+        // LLVM value should have been assigned a TcgV by the TcgTmpAllocator
+        assert(It != TAD.Map.end());
+        TcgV Tcg = It->second;
 
         bool IsArg = TAD.Args.ArgInfoMap.find(V) != TAD.Args.ArgInfoMap.end();
 
+        (void)DebugInfo;
         if (Tcg.Id >= HasBeenDefined.size()) {
             HasBeenDefined.resize(Tcg.Id + 1);
         }
 
         if (!IsArg and !HasBeenDefined[Tcg.Id] and
-            (!TAD.ReturnValue.has_value() or Tcg != *TAD.ReturnValue) and
-            Tcg.Kind != IrImmediate and Tcg.Kind != IrConst) {
+            (!TAD.hasReturnValue() or Tcg != TAD.ReturnValue) and
+            !Tcg.ConstantExpression and Tcg.Kind != IrImmediate and Tcg.Kind != IrConst) {
             if (!ForceNondef) {
                 HasBeenDefined.set(Tcg.Id);
                 tcg::defineNewTemp(Out, Tcg);
@@ -265,7 +266,7 @@ class Mapper {
             HasBeenDefined.resize(Tcg.Id + 1);
         }
         if (!HasBeenDefined[Tcg.Id] and
-            (!TAD.ReturnValue.has_value() or Tcg != *TAD.ReturnValue)) {
+            (!TAD.hasReturnValue() or Tcg != TAD.ReturnValue)) {
             HasBeenDefined.set(Tcg.Id);
             tcg::defineNewTemp(Out, Tcg);
         }
@@ -349,16 +350,26 @@ static bool translatePseudoInstCall(raw_ostream &Out, CallInst *Call,
                                     const SmallVector<TcgV, 4> &Args,
                                     Mapper &Mapper,
                                     const TcgGlobalMap &TcgGlobals) {
+    errs() << "Mapping pseudo inst call:\n";
+    errs() << *Call << "\n";
     switch (PInst) {
     case IdentityMap: {
-        Mapper.mapExplicitly(Call, Args[0]);
+        Expected<TcgV> Ret = Mapper.mapAndEmit(Call, true);
+        if (!Ret) {
+            return false;
+        }
+        if (Args[0].ConstantExpression) {
+            Ret->Name = Args[0].Name;
+            Ret->ConstantExpression = true;
+            Mapper.mapClear(Call);
+            Mapper.mapExplicitly(Call, *Ret);
+        }
     } break;
     case GetPC: {
         Expected<TcgV> MaybeRes = mapCallReturnValue(Mapper, Call);
         if (!MaybeRes) {
             return false;
         }
-
         SmallVector<TcgV, 1> IArgs;
         IArgs.push_back(MaybeRes.get());
         tcg::genCallHelper(Out, "helper_getpc", IArgs.begin(), IArgs.end());
@@ -372,10 +383,32 @@ static bool translatePseudoInstCall(raw_ostream &Out, CallInst *Call,
             tcg::genAddPtr(Out, *MaybeRes, Args[0], Args[1]);
         } else if ((Args[0].Kind == IrImmediate or Args[0].Kind == IrConst) and
                    (Args[1].Kind == IrConst or Args[1].Kind == IrImmediate)) {
-            Mapper.mapExplicitly(Call, c::ptrAdd(Args[0], Args[1]));
+            // TODO(anjo): hack
+            Expected<TcgV> MaybeRes = mapCallReturnValue(Mapper, Call, true);
+            if (!MaybeRes) {
+                return false;
+            }
+            TcgV Dst = *MaybeRes;
+            c::ptrAdd(Dst, Args[0], Args[1]);
+            Mapper.mapClear(Call);
+            Mapper.mapExplicitly(Call, Dst);
         } else if (Args[0].Kind == IrPtrToOffset and
                    (Args[1].Kind == IrConst or Args[1].Kind == IrImmediate)) {
-            Mapper.mapExplicitly(Call, c::ptrAdd(Args[0], Args[1]));
+            // TODO(anjo): hack
+            Expected<TcgV> MaybeRes = mapCallReturnValue(Mapper, Call, true);
+            if (!MaybeRes) {
+                return false;
+            }
+            TcgV Dst = *MaybeRes;
+            errs() << "      > Dst TcgSize: " << Dst.TcgSize << "\n";
+            errs() << "      > Dst LlvmSize: " << (int)Dst.LlvmSize << "\n";
+            errs() << "      > Dst Kind: " << (int)Dst.Kind << "\n";
+            errs() << "      > Arg 0 TcgSize: " << Args[0].TcgSize << "\n";
+            errs() << "      > Arg 0 LlvmSize: " << (int)Args[0].LlvmSize << "\n";
+            errs() << "      > Arg 0 Kind: " << (int)Args[0].Kind << "\n";
+            c::ptrAdd(Dst, Args[0], Args[1]);
+            Mapper.mapClear(Call);
+            Mapper.mapExplicitly(Call, Dst);
         } else {
             // ptradd on vector types requires immediate offset
             return false;
@@ -525,7 +558,9 @@ static bool translatePseudoInstCall(raw_ostream &Out, CallInst *Call,
         tcg::genVecUnsignedMin(Out, Args[0], Args[1], Args[2]);
     } break;
     case VecTruncStore: {
-        tcg::genVecTrunc(Out, Args[0], Args[1]);
+        uint8_t DstElementBits =
+            cast<ConstantInt>(Call->getOperand(0))->getZExtValue();
+        tcg::genVecTrunc(Out, DstElementBits, Args[1], Args[2]);
     } break;
     case VecCompare: {
         Expected<TcgV> MaybeRes = mapCallReturnValue(Mapper, Call);
@@ -557,42 +592,26 @@ static bool translatePseudoInstCall(raw_ostream &Out, CallInst *Call,
         uint8_t Size = cast<ConstantInt>(Call->getOperand(2))->getZExtValue();
         uint8_t Endianness =
             cast<ConstantInt>(Call->getOperand(3))->getZExtValue();
-        std::string MemOpStr = "MO_";
+        std::string MemOpStr = "";
         raw_string_ostream MemOpStream(MemOpStr);
+        MemOpStream << "MO_" << (int)8 * Size;
         switch (Endianness) {
         case 0:
             break; // do nothing
         case 1:
-            MemOpStream << "LE";
+            MemOpStream << "| MO_LE";
             break;
         case 2:
-            MemOpStream << "BE";
+            MemOpStream << "| MO_BE";
             break;
         default:
             abort();
         }
         switch (Sign) {
         case 0:
-            MemOpStream << "U";
             break;
         case 1:
-            MemOpStream << "S";
-            break;
-        default:
-            abort();
-        }
-        switch (Size) {
-        case 1:
-            MemOpStream << "B";
-            break;
-        case 2:
-            MemOpStream << "W";
-            break;
-        case 4:
-            MemOpStream << "L";
-            break;
-        case 8:
-            MemOpStream << "Q";
+            MemOpStream << "| MO_SIGN";
             break;
         default:
             abort();
@@ -680,6 +699,7 @@ static bool translateIntrinsicCall(raw_ostream &Out, CallInst *Call,
         if (!MaybeRes) {
             return false;
         }
+        errs() << "ABSCALL: " << *Call << "\n";
         tcg::genAbs(Out, *MaybeRes, Args[0]);
     } break;
     case Intrinsic::smax: {
@@ -805,18 +825,18 @@ static bool translateIntrinsicCall(raw_ostream &Out, CallInst *Call,
 
 static Expected<TranslatedFunction>
 translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
-                  const AnnotationMapTy &Annotations,
+                  const AnnotationMapTy &Annotations, const DebugInfoMapTy &DebugInfo,
                   const SmallPtrSet<Function *, 16> HasTranslatedFunction) {
     TranslatedFunction TF = {
         .Name = F->getName().str(),
     };
 
-    errs() << "Translating\n";
+    errs() << "Translating " << F->getName() << "\n";
     errs() << *F << "\n";
 
     // Run TcgV register allocation
     Expected<TempAllocationData> MaybeTAD =
-        allocateTemporaries(*F, Annotations);
+        allocateTemporaries(*F, Annotations, DebugInfo);
     if (!MaybeTAD) {
         return MaybeTAD.takeError();
     }
@@ -845,7 +865,7 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
         return mkError("Function is not translated");
     }
 
-    Mapper Mapper(Out, TcgGlobals, *F->getParent(), TAD);
+    Mapper Mapper(Out, TcgGlobals, *F->getParent(), TAD, DebugInfo);
     Out << "// " << *F->getReturnType() << ' ' << F->getName() << '\n';
     if (StaticOutput) {
         HeaderWriter << "static ";
@@ -854,9 +874,9 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
     SmallVector<TcgV, 4> CArgs;
 
     if (!F->getReturnType()->isVoidTy()) {
-        assert(TAD.ReturnValue.has_value());
-        IsVectorInst = (*TAD.ReturnValue).Kind == IrPtrToOffset;
-        CArgs.push_back(*TAD.ReturnValue);
+        assert(TAD.hasReturnValue());
+        IsVectorInst = (TAD.ReturnValue.Kind == IrPtrToOffset);
+        CArgs.push_back(TAD.ReturnValue);
     }
 
     for (const Value *Arg : TAD.Args.Args) {
@@ -892,7 +912,7 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
         if (CArgIt != CArgs.end()) {
             DispatchWriter << tcg::getType(*CArgIt) << ' '
                            << tcg::getName(*CArgIt) << " = ";
-            if (TAD.ReturnValue and CArgIt->Id == (*TAD.ReturnValue).Id) {
+            if (TAD.hasReturnValue() and CArgIt->Id == TAD.ReturnValue.Id) {
                 assert(CArgIt->Kind == IrValue);
                 DispatchWriter << "temp_tcgv_i" << CArgIt->TcgSize
                                << "(ret_temp);\n";
@@ -1028,17 +1048,18 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                     return mkError("Couldn't map value ", SExt->getOperand(0));
                 }
                 if (SrcVal.get().Kind == IrImmediate) {
-                    errs() << "SEXT\n";
                     auto ResLlvmSize = SExt->getDestTy()->getIntegerBitWidth();
-                    Mapper.mapExplicitly(&I,
-                                         c::sext(SrcVal.get(), ResLlvmSize,
-                                                 llvmToTcgSize(ResLlvmSize)));
+                    Mapper.mapExplicitly(
+                        &I, c::extend(true, SrcVal.get(), ResLlvmSize,
+                                      llvmToTcgSize(ResLlvmSize)));
                 } else if (SrcVal.get().Kind == IrPtrToOffset) {
                     Expected<TcgV> Res = Mapper.mapAndEmit(&I);
                     if (!Res) {
                         return Res.takeError();
                     }
-                    tcg::genVecSext(Out, Res.get(), SrcVal.get());
+                    // TODO(anjo): Hack
+                    tcg::genVecSext(Out, Res.get().LlvmSize, Res.get(),
+                                    SrcVal.get());
                 } else {
                     Expected<TcgV> Res = Mapper.mapAndEmit(&I);
                     if (!Res) {
@@ -1085,9 +1106,9 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                     if (ResLlvmSize > 64) {
                         return mkError("128-bit integers not supported: ", &I);
                     }
-                    Mapper.mapExplicitly(&I,
-                                         c::zext(SrcVal.get(), ResLlvmSize,
-                                                 llvmToTcgSize(ResLlvmSize)));
+                    Mapper.mapExplicitly(
+                        &I, c::extend(false, SrcVal.get(), ResLlvmSize,
+                                      llvmToTcgSize(ResLlvmSize)));
                     break;
                 }
 
@@ -1124,7 +1145,9 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                     if (!Res) {
                         return Res.takeError();
                     }
-                    tcg::genVecZext(Out, Res.get(), SrcVal.get());
+                    // TODO(anjo): Hack
+                    tcg::genVecZext(Out, Res.get().LlvmSize, Res.get(),
+                                    SrcVal.get());
                 } else {
                     return mkError("Invalid TcgSize!");
                 }
@@ -1181,7 +1204,9 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                         return mkError("Invalid TcgSize!");
                     }
                 } else if (Res.get().Kind == IrPtrToOffset) {
-                    tcg::genVecTrunc(Out, Res.get(), SrcVal.get());
+                    // TODO(anjo): Hack
+                    tcg::genVecTrunc(Out, Res.get().LlvmSize, Res.get(),
+                                     SrcVal.get());
                 } else {
                     return mkError("Invalid TcgSize!");
                 }
@@ -1243,6 +1268,8 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                         return Res.takeError();
                     }
                     assert(Res.get().Kind == IrPtrToOffset);
+                    errs() << "Mapping vec binop call\n";
+                    errs() << I << "\n";
                     tcg::genVecBinOp(Out, Bin->getOpcode(), Res.get(), Op1,
                                      Op2);
                 }
@@ -1312,10 +1339,6 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
 
                 PseudoInst PInst = getPseudoInstFromCall(Call);
 
-                errs() << "CALL: " << StrippedName << "\n";
-                errs() << "CALL: " << *Call << "\n";
-                errs() << *Call->getParent()->getParent() << "\n";
-
                 if (F->isIntrinsic()) {
                     if (!translateIntrinsicCall(Out, Call, F, Args, Mapper)) {
                         return mkError("Unable to map intrinsic: ", Call);
@@ -1325,33 +1348,38 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                                                  TcgGlobals)) {
                         return mkError("Unable to map pseudo inst: ", Call);
                     }
-                } else if (StrippedName == "extract32") {
+                } else if (StrippedName == "extract32" and
+                           Args[2].Kind == IrImmediate) {
                     Expected<TcgV> MaybeRes = mapCallReturnValue(Mapper, Call);
                     if (!MaybeRes) {
                         return MaybeRes.takeError();
                     }
                     tcg::genExtract(Out, false, *MaybeRes, Args[0], Args[1],
                                     Args[2]);
-                } else if (StrippedName == "extract64") {
+                } else if (StrippedName == "extract64" and
+                           Args[2].Kind == IrImmediate) {
                     Expected<TcgV> MaybeRes = mapCallReturnValue(Mapper, Call);
                     if (!MaybeRes) {
                         return MaybeRes.takeError();
                     }
                     tcg::genExtract(Out, false, *MaybeRes, Args[0], Args[1],
                                     Args[2]);
-                } else if (StrippedName == "sextract32") {
+                } else if (StrippedName == "sextract32" and
+                           Args[1].Kind == IrImmediate) {
                     Expected<TcgV> MaybeRes = mapCallReturnValue(Mapper, Call);
                     if (!MaybeRes) {
                         return MaybeRes.takeError();
                     }
                     tcg::genExtract(Out, true, *MaybeRes, Args[0], Args[1],
                                     Args[2]);
-                } else if (StrippedName == "sextract64") {
+                } else if (StrippedName == "sextract64" and
+                           Args[1].Kind == IrImmediate) {
                     Expected<TcgV> MaybeRes = mapCallReturnValue(Mapper, Call);
                     if (!MaybeRes) {
                         return MaybeRes.takeError();
                     }
-                    tcg::genExtract(Out, true, *MaybeRes, Args[0], TcgV::makeImmediate("0", 32, 32), Args[1]);
+                    tcg::genExtract(Out, true, *MaybeRes, Args[0],
+                                    TcgV::makeImmediate("0", 32, 32), Args[1]);
                 } else if (StrippedName == "deposit32") {
                     Expected<TcgV> MaybeRes = mapCallReturnValue(Mapper, Call);
                     if (!MaybeRes) {
@@ -1469,8 +1497,6 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                         Out << ");\n";
                     }
                 }
-
-                errs() << "ENDCALL\n";
             } break;
             case Instruction::ICmp: {
                 auto *ICmp = cast<ICmpInst>(&I);
@@ -1571,9 +1597,10 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                         auto CFalse =
                             tcg::materialize(AFalse.get(Res.get().TcgSize));
 
+                        auto CCond = ACond.get(CTrue.TcgSize);
+
                         tcg::genMovcond(Out, CmpInst::Predicate::ICMP_NE,
-                                        Res.get(), ACond.get(CTrue.TcgSize),
-                                        Zero, CTrue, CFalse);
+                                        Res.get(), CCond, Zero, CTrue, CFalse);
                     } else {
                         tcg::genMovcond(Out, CmpInst::Predicate::ICMP_NE,
                                         Res.get(),
@@ -1588,15 +1615,15 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
                 if (Ret->getNumOperands() == 0)
                     break;
 
-                assert(TAD.ReturnValue.has_value());
+                assert(TAD.hasReturnValue());
                 Expected<TcgV> Tcg = Mapper.mapAndEmit(Ret->getReturnValue());
                 if (!Tcg) {
                     return Tcg.takeError();
                 }
                 if (Tcg.get().Kind == IrImmediate) {
-                    tcg::genMovI(Out, *TAD.ReturnValue, Tcg.get());
-                } else if (!TAD.SkipReturnMov) {
-                    tcg::genMov(Out, *TAD.ReturnValue, Tcg.get());
+                    tcg::genMovI(Out, TAD.ReturnValue, Tcg.get());
+                } else if ((TAD.flags & SkipReturnMov) == 0) {
+                    tcg::genMov(Out, TAD.ReturnValue, Tcg.get());
                 }
             } break;
             case Instruction::BitCast: {
@@ -1738,7 +1765,6 @@ translateFunction(const Function *F, const TcgGlobalMap &TcgGlobals,
 }
 
 PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
-    errs() << M << "\n";
     auto &CG = MAM.getResult<CallGraphAnalysis>(M);
 
     // Vector of translation results
@@ -1778,7 +1804,8 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
 
             tcg::resetNameIndices();
 
-            auto Translated = translateFunction(F, TcgGlobals, Annotations,
+            auto Translated = translateFunction(F, TcgGlobals,
+                                                Annotations, DebugInfo,
                                                 HasTranslatedFunction);
             if (!Translated) {
                 // FailedToTranslateFunction.insert(F);
@@ -1854,14 +1881,14 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
 
     // Emit a dispatched to go from helper function address to our
     // emitted code, if we succeeded.
-    OutHeader << "int helper_to_tcg_dispatcher(void *func, TCGTemp *ret_temp, "
+    OutHeader << "bool helper_to_tcg_dispatcher(void *func, TCGTemp *ret_temp, "
                  "int nargs, TCGTemp **args);\n";
 
     if (OutputDispatcher) {
         OutSource << "\n";
         OutSource << "#include \"exec/helper-proto.h\"\n";
         OutSource
-            << "int helper_to_tcg_dispatcher(void *func, TCGTemp *ret_temp, "
+            << "bool helper_to_tcg_dispatcher(void *func, TCGTemp *ret_temp, "
                "int nargs, TCGTemp **args) {\n";
         for (auto &TF : TranslatedFunctions) {
             if (!TF.IsHelper or TF.DispatchCode.empty()) {
@@ -1870,10 +1897,10 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
             OutSource << "    if ((uintptr_t) func == (uintptr_t) helper_"
                       << TF.Name << ") {\n";
             OutSource << TF.DispatchCode;
-            OutSource << "        return 1;\n";
+            OutSource << "        return true;\n";
             OutSource << "    }\n";
         }
-        OutSource << "    return 0;\n";
+        OutSource << "    return false;\n";
         OutSource << "}\n";
     }
 
