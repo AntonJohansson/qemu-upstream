@@ -16,8 +16,8 @@
 //
 
 #include "IdentityMap.h"
-#include <PseudoInst.h>
 #include "backend/TcgType.h"
+#include <PseudoInst.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstIterator.h>
@@ -26,8 +26,7 @@
 
 using namespace llvm;
 
-void identityMap(Module &M, Function &F)
-{
+void identityMap(Module &M, Function &F) {
     SmallVector<Instruction *, 8> InstToErase;
 
     for (Instruction &I : instructions(F)) {
@@ -64,12 +63,20 @@ void identityMap(Module &M, Function &F)
             }
         } else if (auto *Bitcast = dyn_cast<BitCastInst>(&I)) {
             Value *Src = Bitcast->getOperand(0);
-            FunctionCallee Fn =
-                pseudoInstFunction(M, IdentityMap, Bitcast->getType(), {Src->getType()});
+            FunctionCallee Fn = pseudoInstFunction(
+                M, IdentityMap, Bitcast->getType(), {Src->getType()});
             IRBuilder<> Builder(&I);
-            CallInst *Call =
-                Builder.CreateCall(Fn, {Src});
+            CallInst *Call = Builder.CreateCall(Fn, {Src});
             Bitcast->replaceAllUsesWith(Call);
+            InstToErase.push_back(&I);
+        } else if (auto *Load = dyn_cast<LoadInst>(&I);
+                   Load and Load->getType()->isVectorTy()) {
+            Value *Ptr = Load->getPointerOperand();
+            FunctionCallee Fn = pseudoInstFunction(
+                M, IdentityMap, Load->getType(), {Ptr->getType()});
+            IRBuilder<> Builder(&I);
+            CallInst *Call = Builder.CreateCall(Fn, {Ptr});
+            Load->replaceAllUsesWith(Call);
             InstToErase.push_back(&I);
         } else if (isa<FreezeInst>(&I)) {
             auto *IntTy0 = dyn_cast<IntegerType>(I.getOperand(0)->getType());
