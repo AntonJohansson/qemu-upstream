@@ -407,7 +407,6 @@ static bool convertSelectICmpToMinMax(Module &M, SelectInst *Select,
                                       ICmpInst *ICmp, ICmpInst::Predicate &Pred,
                                       Value *ICmpOp0, Value *ICmpOp1,
                                       Value *SelectOp0, Value *SelectOp1) {
-#if LLVM_VERSION_MAJOR > 11
     if (ICmpOp0 != SelectOp0 or ICmpOp1 != SelectOp1) {
         return false;
     }
@@ -438,9 +437,6 @@ static bool convertSelectICmpToMinMax(Module &M, SelectInst *Select,
     Select->replaceAllUsesWith(Call);
 
     return true;
-#else
-    return false;
-#endif
 }
 
 // In LLVM, icmp on vectors returns a vector on i1s whereas TCGs gvec_cmp
@@ -962,7 +958,6 @@ static PseudoInst intrinsicToStorePseudoInst(unsigned IntrinsicID) {
         return VecSignedSatSubStore;
     case Intrinsic::fshr:
         return VecFunnelShrStore;
-#if LLVM_VERSION_MAJOR > 11
     case Intrinsic::abs:
         return VecAbsStore;
     case Intrinsic::smax:
@@ -973,7 +968,6 @@ static PseudoInst intrinsicToStorePseudoInst(unsigned IntrinsicID) {
         return VecSignedMinStore;
     case Intrinsic::umin:
         return VecUnsignedMinStore;
-#endif
     case Intrinsic::ctlz:
         return VecCtlzStore;
     case Intrinsic::cttz:
