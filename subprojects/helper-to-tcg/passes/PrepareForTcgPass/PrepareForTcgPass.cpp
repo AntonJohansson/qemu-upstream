@@ -42,11 +42,7 @@ static void removeFunctionsWithLoops(Module &M, ModuleAnalysisManager &MAM) {
             continue;
         }
         for (auto It = scc_begin(&F); !It.isAtEnd(); ++It) {
-#if LLVM_VERSION_MAJOR > 10
             if (It.hasCycle()) {
-#else
-            if (It.hasLoop()) {
-#endif
                 FunctionsToRemove.push_back(&F);
                 break;
             }
@@ -97,13 +93,7 @@ static void collectTcgGlobals(Module &M, TcgGlobalMap &ResultTcgGlobalMap) {
         auto *CodePtr = ConstRow->getOperand(0);
 
         StringRef CodeStr;
-#if LLVM_VERSION_MAJOR >= 15
         CodeStr = cast<ConstantDataArray>(CodePtr->getOperand(0))->getAsString();
-#else
-        CodeStr = cast<ConstantDataArray>(
-                      cast<Constant>(CodePtr->getOperand(0))->getOperand(0))
-                      ->getAsString();
-#endif
         CodeStr = CodeStr.rtrim('\0');
 
         // Get offset in cpu env
