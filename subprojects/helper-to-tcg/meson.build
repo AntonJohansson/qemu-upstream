@@ -17,7 +17,7 @@
 
 project('helper-to-tcg', ['cpp'],
         version: '0.7',
-        default_options: ['cpp_std=none', 'optimization=2'])
+        default_options: ['cpp_std=none', 'optimization=g'])
 
 python = import('python').find_installation()
 
@@ -81,6 +81,6 @@ endif
 pipeline = executable('helper-to-tcg', sources,
                       include_directories: ['passes', './', 'include'] + [incdir],
                       link_args: [ldflags] + [libs] + [syslibs],
-                      cpp_args: cpp_args + ['-std=c++17'])
+                      cpp_args: cpp_args)
 
 subdir('tests')
