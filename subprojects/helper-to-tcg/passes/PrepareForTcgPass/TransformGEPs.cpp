@@ -17,6 +17,7 @@
 
 #include "TransformGEPs.h"
 #include "llvm-compat.h"
+#include "DebugInfo.h"
 #include <Error.h>
 #include <PseudoInst.h>
 
@@ -187,14 +188,13 @@ static void replaceGEPWithGlobalAccess(Module &M, Instruction *ParentInst,
 
 static bool transformGEP(Module &M, const TcgGlobalMap &TcgGlobals,
                          DenseMap<GEPOperator *, uint64_t> &GlobalAccessOffsets,
+                         const DebugInfoMapTy &DebugInfo,
                          const GepIndices &Indices, Instruction *ParentInst,
                          GEPOperator *Gep) {
     uint64_t BaseOffset = 0;
     uint32_t NumArrayAccesses = 0;
     Value *LastArrayAccess = nullptr;
-    errs() << "Index: [";
     for (const GepIndex &Index : Indices) {
-        errs() << "(" << *Index.V << ", " << Index.Size << "), ";
         if (Index.IsArrayAccess) {
             LastArrayAccess = Index.V;
             ++NumArrayAccesses;
@@ -202,7 +202,16 @@ static bool transformGEP(Module &M, const TcgGlobalMap &TcgGlobals,
             BaseOffset += Const->getZExtValue() * Index.Size;
         }
     }
-    errs() << "]\n";
+
+    // TODO(anjo): Instead allow multiple mappings and attach typename?
+    Type *OpTy = Gep->getSourceElementType();
+    auto It = DebugInfo.find(Gep->getPointerOperand());
+    bool PtrIsDbgEnv = It != DebugInfo.end() and It->second.BaseTypeName == "CPUHexagonState";
+    bool PtrIsEnv = PtrIsDbgEnv or (
+        OpTy->isStructTy() and OpTy->getStructName() == "struct.CPUArchState");
+
+    errs() << "For " << *Gep << "\n";
+    errs() << "  is env: " << PtrIsEnv << "\n";
 
     Value *PtrOp = Gep->getPointerOperand();
     bool IsGlobalAccess = isa<Argument>(PtrOp);
@@ -214,7 +223,9 @@ static bool transformGEP(Module &M, const TcgGlobalMap &TcgGlobals,
         IsGlobalAccess = true;
     }
 
-    if (IsGlobalAccess) {
+    errs() << "  is global access: " << IsGlobalAccess << "\n";
+
+    if (IsGlobalAccess and PtrIsEnv) {
         auto It = TcgGlobals.find(BaseOffset);
         if (It != TcgGlobals.end()) {
             // Only handle a single levels of array accesses for GEPs into
@@ -226,9 +237,12 @@ static bool transformGEP(Module &M, const TcgGlobalMap &TcgGlobals,
             replaceGEPWithGlobalAccess(M, ParentInst, Gep, BaseOffset,
                                        LastArrayAccess);
             GlobalAccessOffsets[Gep] = BaseOffset;
+            errs() << "  replacing with global access\n";
             return !isa<ConstantExpr>(Gep);
         }
     }
+
+    errs() << "  replacing with pointer math\n";
 
     replaceGEPWithPointerMath(M, ParentInst, Gep, Indices);
     return !isa<ConstantExpr>(Gep);
@@ -260,11 +274,12 @@ static GEPOperator *getGEPOperator(Instruction *I) {
     return nullptr;
 }
 
-void transformGEPs(Module &M, Function &F, const TcgGlobalMap &TcgGlobals) {
+void transformGEPs(Module &M, Function &F, const TcgGlobalMap &TcgGlobals, const DebugInfoMapTy &DebugInfo) {
     SmallSet<Instruction *, 8> InstToErase;
     DenseMap<GEPOperator *, uint64_t> GlobalAccessOffsets;
 
-    errs () << F << "\n";
+    errs() << "Transforming GEPs for:" << F.getName() << "\n";
+    errs() << F << "\n";
 
     for (auto &I : instructions(F)) {
         GEPOperator *GEP = getGEPOperator(&I);
@@ -280,7 +295,7 @@ void transformGEPs(Module &M, Function &F, const TcgGlobalMap &TcgGlobals) {
         }
 
         bool ShouldErase = transformGEP(M, TcgGlobals, GlobalAccessOffsets,
-                                        Indices.get(), &I, GEP);
+                                        DebugInfo, Indices.get(), &I, GEP);
         if (ShouldErase) {
             InstToErase.insert(&I);
         }

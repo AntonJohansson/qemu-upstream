@@ -18,6 +18,7 @@
 #pragma once
 
 #include "TcgGlobalMap.h"
+#include "DebugInfo.h"
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Module.h>
 
@@ -34,4 +35,5 @@
 //
 
 void transformGEPs(llvm::Module &M, llvm::Function &F,
-                   const TcgGlobalMap &TcgGlobals);
+                   const TcgGlobalMap &TcgGlobals,
+                   const DebugInfoMapTy &DebugInfo);
