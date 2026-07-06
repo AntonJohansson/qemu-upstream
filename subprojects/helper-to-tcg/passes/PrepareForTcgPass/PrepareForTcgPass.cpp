@@ -54,8 +54,6 @@ static void removeFunctionsWithLoops(Module &M, ModuleAnalysisManager &MAM) {
     }
 
     for (auto *F : FunctionsToRemove) {
-        errs() << "Removing due to loop:\n";
-        errs() << *F << "\n";
         F->setComdat(nullptr);
         F->deleteBody();
     }
@@ -131,7 +129,7 @@ PreservedAnalyses PrepareForTcgPass::run(Module &M,
     }
     collectTcgGlobals(M, ResultTcgGlobalMap);
     for (Function &F : M) {
-        transformGEPs(M, F, ResultTcgGlobalMap);
+        transformGEPs(M, F, ResultTcgGlobalMap, DebugInfo);
     }
     canonicalizeIR(M, MAM);
     for (Function &F : M) {
