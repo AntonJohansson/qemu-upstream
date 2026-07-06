@@ -693,7 +693,6 @@ static bool translateIntrinsicCall(raw_ostream &Out, CallInst *Call,
                                    const SmallVector<TcgV, 4> &Args,
                                    Mapper &Mapper) {
     switch (F->getIntrinsicID()) {
-#if LLVM_VERSION_MAJOR > 11
     case Intrinsic::abs: {
         Expected<TcgV> MaybeRes = mapCallReturnValue(Mapper, Call);
         if (!MaybeRes) {
@@ -730,7 +729,6 @@ static bool translateIntrinsicCall(raw_ostream &Out, CallInst *Call,
         }
         tcg::genVecUnsignedMin(Out, *MaybeRes, Args[0], Args[1]);
     } break;
-#endif
     case Intrinsic::sadd_sat: {
         Expected<TcgV> MaybeRes = mapCallReturnValue(Mapper, Call);
         if (!MaybeRes) {
