@@ -18,14 +18,13 @@
 #pragma once
 
 #include "FunctionAnnotation.h"
+#include "DebugInfo.h"
 #include "backend/TcgType.h"
 
 #include <llvm/ADT/SmallSet.h>
 #include <llvm/ADT/StringRef.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/Support/Error.h>
-
-#include <optional>
 
 //
 // TcgTempAllocationPass
@@ -55,9 +54,17 @@ enum ArgumentKind {
 };
 
 struct Arguments {
-    std::optional<const llvm::Value *> EnvPtr;
+    const llvm::Value *EnvPtr = nullptr;
     llvm::DenseMap<const llvm::Value *, ArgumentKind> ArgInfoMap;
     llvm::SmallSet<const llvm::Value *, 8> Args;
+};
+
+enum TempAllocationFlags {
+    SkipReturnMov    = 1,
+    ReturnsImmediate = 2,
+    ReturnsValue     = 4,
+
+    HasReturn = (ReturnsImmediate | ReturnsValue),
 };
 
 struct TempAllocationData {
@@ -66,17 +73,20 @@ struct TempAllocationData {
 
     // Whether or not the final mov in an instruction can safely
     // be ignored or not.
-    bool SkipReturnMov = false;
-    bool ReturnsImmediate = false;
-    std::optional<TcgV> ReturnValue;
+    uint8_t flags = 0;
+    TcgV ReturnValue;
     Arguments Args;
 
-    inline TcgV map(const llvm::Value *V, const TcgV &T)
-    {
+    inline bool hasReturnValue() const {
+        return flags & HasReturn;
+    }
+
+    inline TcgV map(const llvm::Value *V, const TcgV &T) {
         return Map.try_emplace(V, T).first->second;
     }
 };
 
 llvm::Expected<TempAllocationData>
 allocateTemporaries(const llvm::Function &F,
-                    const AnnotationMapTy &Annotations);
+                    const AnnotationMapTy &Annotations,
+                    const DebugInfoMapTy &DebugInfo);
