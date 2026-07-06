@@ -28,6 +28,7 @@
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Mangler.h>
 #include <llvm/IR/Module.h>
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/Transforms/Utils/Local.h>
 
 #include <queue>
@@ -150,7 +151,8 @@ static void collectAnnotations(Module &M, AnnotationMapTy &ResultAnnotations) {
 
 inline bool hasValidReturnTy(const Module &M, const Function *F) {
     Type *RetTy = F->getReturnType();
-    return RetTy == Type::getVoidTy(F->getContext()) ||
+    return RetTy->isStructTy() ||
+           RetTy == Type::getVoidTy(F->getContext()) ||
            RetTy == Type::getInt8Ty(M.getContext()) ||
            RetTy == Type::getInt16Ty(M.getContext()) ||
            RetTy == Type::getInt32Ty(M.getContext()) ||
@@ -245,8 +247,8 @@ static void replaceRetaddrWithUndef(Module &M) {
     // and let optimizations remove it.  Needed as llvm.returnaddress is
     // not reprensentable in TCG.
     SmallVector<RetAddrReplaceInfo, 24> UsesToReplace;
-    Function *Retaddr =
-        compat::Intrinsic::getOrInsertDeclaration(&M, Intrinsic::returnaddress, {});
+    Function *Retaddr = compat::Intrinsic::getOrInsertDeclaration(
+        &M, Intrinsic::returnaddress, {});
     // Loop over all calls to llvm.returnaddress
     for (auto *CallUser : Retaddr->users()) {
         auto *Call = dyn_cast<CallInst>(CallUser);
@@ -285,11 +287,40 @@ PreservedAnalyses PrepareForOptPass::run(Module &M,
     collectAnnotations(M, ResultAnnotations);
     cullUnusedFunctions(M, ResultAnnotations, TranslateAllHelpers);
     replaceRetaddrWithUndef(M);
-    // Remove noinline function attributes automatically added by -O0
+    // Remove noinline function attributes automatically added by -O0, add
+    // alwaysinline attribute to functions with a struct return value, these
+    // can not be translated to TCG currently and we rely on inlining to hopefully
+    // get rid of them.
     for (Function &F : M) {
         if (F.hasFnAttribute(Attribute::AttrKind::NoInline)) {
             F.removeFnAttr(Attribute::AttrKind::NoInline);
         }
+        if (F.getReturnType()->isStructTy()) {
+            F.addFnAttr(Attribute::AttrKind::AlwaysInline);
+        }
     }
+
+    for (Function &F : M) {
+        SmallPtrSet<const char *, 8> EncounteredNames;
+        for (auto &BB : F) {
+            for (Instruction &I : BB) {
+                if (I.isDebugOrPseudoInst()) {
+                    if (const auto *Dbg = dyn_cast<DbgValueInst>(&I)) {
+                        StringRef BaseType{};
+                        StringRef VarName{};
+                        if (auto *Derived = dyn_cast<DIDerivedType>(Dbg->getVariable()->getType())) {
+                            BaseType = Derived->getBaseType()->getName();
+                        }
+                        VarName = Dbg->getVariable()->getName();
+                        if (ResultDebugInfo.find(Dbg->getValue(0)) == ResultDebugInfo.end() and !EncounteredNames.contains(VarName.data())) {
+                            ResultDebugInfo[Dbg->getValue(0)] = {VarName, BaseType};
+                            EncounteredNames.insert(VarName.data());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     return PreservedAnalyses::none();
 }
