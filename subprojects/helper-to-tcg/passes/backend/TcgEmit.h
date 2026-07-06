@@ -36,11 +36,10 @@ using llvm::StringRef;
 using llvm::Twine;
 using llvm::Value;
 
-namespace tcg
-{
-inline std::string getName(const TcgV &V)
-{
-    if (V.ConstantExpression or V.Kind == IrImmediate or V.Kind == IrConst) {
+namespace tcg {
+inline std::string getName(const TcgV &V) {
+    if (V.HasName or V.ConstantExpression or V.Kind == IrImmediate or
+        V.Kind == IrConst) {
         return V.Name;
     } else {
         switch (V.Kind) {
@@ -61,14 +60,12 @@ inline std::string getName(const TcgV &V)
 }
 } // namespace tcg
 
-inline raw_ostream &operator<<(raw_ostream &Out, const TcgV &V)
-{
+inline raw_ostream &operator<<(raw_ostream &Out, const TcgV &V) {
     Out << tcg::getName(V);
     return Out;
 }
 
-namespace tcg
-{
+namespace tcg {
 
 // TODO: The names we give temporaries depend on the function we're in,
 // maybe we can put this name/index stuff somewhere more relevant?
@@ -78,8 +75,7 @@ const std::string mkName(const std::string Suffix);
 // String representation of types
 const std::string getType(const TcgV &Value);
 
-inline const TcgV materialize(const TcgV &Value)
-{
+inline const TcgV materialize(const TcgV &Value) {
     if (Value.Kind != IrImmediate) {
         return Value;
     }
@@ -95,8 +91,7 @@ inline const TcgV materialize(const TcgV &Value)
 }
 
 template <typename I>
-void emitArgListTcg(raw_ostream &Out, const I Beg, const I End)
-{
+void emitArgListTcg(raw_ostream &Out, const I Beg, const I End) {
     auto It = Beg;
     if (It != End) {
         Out << *It;
@@ -109,8 +104,7 @@ void emitArgListTcg(raw_ostream &Out, const I Beg, const I End)
 }
 
 template <typename I>
-void emitCall(raw_ostream &Out, const StringRef &S, const I Beg, const I End)
-{
+void emitCall(raw_ostream &Out, const StringRef &S, const I Beg, const I End) {
     Out << S << '(';
     auto It = Beg;
     if (It != End) {
@@ -126,8 +120,7 @@ void emitCall(raw_ostream &Out, const StringRef &S, const I Beg, const I End)
 
 template <typename Iterator>
 void emitCallTcg(raw_ostream &Out, const StringRef S, Iterator Begin,
-                 Iterator End)
-{
+                 Iterator End) {
     assert(Begin != End);
     Out << S << '(';
     Out << *Begin;
@@ -140,33 +133,28 @@ void emitCallTcg(raw_ostream &Out, const StringRef S, Iterator Begin,
 }
 
 inline void emitArgListTcg(raw_ostream &Out,
-                           const std::initializer_list<TcgV> Args)
-{
+                           const std::initializer_list<TcgV> Args) {
     emitArgListTcg(Out, Args.begin(), Args.end());
 }
 
 inline void emitCall(raw_ostream &Out, const StringRef &S,
-                     const std::initializer_list<StringRef> Args)
-{
+                     const std::initializer_list<StringRef> Args) {
     emitCall(Out, S, Args.begin(), Args.end());
 }
 
 inline void emitCallTcg(raw_ostream &Out, const StringRef &S,
-                        std::initializer_list<TcgV> Args)
-{
+                        std::initializer_list<TcgV> Args) {
     emitCallTcg(Out, S, Args.begin(), Args.end());
 }
 
 inline void genCallHelper(raw_ostream &Out, const StringRef &Helper,
-                          const std::initializer_list<TcgV> Args)
-{
+                          const std::initializer_list<TcgV> Args) {
     auto Func = Twine("gen_").concat(Helper).str();
     emitCallTcg(Out, Func, Args);
 }
 
 template <typename I>
-void genCallHelper(raw_ostream &Out, const StringRef &Helper, I Beg, I End)
-{
+void genCallHelper(raw_ostream &Out, const StringRef &Helper, I Beg, I End) {
     auto Func = Twine("gen_").concat(Helper).str();
     emitCallTcg(Out, Func, Beg, End);
 }
@@ -237,8 +225,8 @@ void genCountLeadingZeros(raw_ostream &Out, const TcgV &Dst, const TcgV &Src);
 void genCountTrailingZeros(raw_ostream &Out, const TcgV &Dst, const TcgV &Src);
 void genCountOnes(raw_ostream &Out, const TcgV &Dst, const TcgV &Src);
 void genByteswap(raw_ostream &Out, const TcgV &Dst, const TcgV &Src);
-void genUnsignedSatSub(raw_ostream &Out, const TcgV &Dst,
-                       const TcgV &Src0, const TcgV &Src1);
+void genUnsignedSatSub(raw_ostream &Out, const TcgV &Dst, const TcgV &Src0,
+                       const TcgV &Src1);
 
 // Vector ops.
 void genVecBinOp(raw_ostream &Out, const Instruction::BinaryOps Opcode,
@@ -247,8 +235,8 @@ void genVecSignedSatAdd(raw_ostream &Out, const TcgV &Dst, const TcgV &Src0,
                         const TcgV &Src1);
 void genVecSignedSatSub(raw_ostream &Out, const TcgV &Dst, const TcgV &Src0,
                         const TcgV &Src1);
-void genVecUnsignedSatSub(raw_ostream &Out, const TcgV &Dst,
-                                const TcgV &Src0, const TcgV &Src1);
+void genVecUnsignedSatSub(raw_ostream &Out, const TcgV &Dst, const TcgV &Src0,
+                          const TcgV &Src1);
 void genVecSignedMax(raw_ostream &Out, const TcgV &Dst, const TcgV &Src0,
                      const TcgV &Src1);
 void genVecUnsignedMax(raw_ostream &Out, const TcgV &Dst, const TcgV &Src0,
@@ -270,22 +258,25 @@ void genVecCmp(raw_ostream &Out, const TcgV &Dst,
                const CmpInst::Predicate &Pred, const TcgV &Src0,
                const TcgV &Src1);
 void genVecNot(raw_ostream &Out, const TcgV &Dst, const TcgV &Src);
-void genVecTrunc(raw_ostream &Out, const TcgV &Dst, const TcgV &Src);
-void genVecSext(raw_ostream &Out, const TcgV &Dst, const TcgV &Src);
-void genVecZext(raw_ostream &Out, const TcgV &Dst, const TcgV &Src);
+void genVecTrunc(raw_ostream &Out, uint8_t DstElementBits, const TcgV &Dst,
+                 const TcgV &Src);
+void genVecSext(raw_ostream &Out, uint8_t DstElementBits, const TcgV &Dst,
+                const TcgV &Src);
+void genVecZext(raw_ostream &Out, uint8_t DstElementBits, const TcgV &Dst,
+                const TcgV &Src);
 
 } // namespace tcg
 
-namespace c
-{
+namespace c {
 
-TcgV ptrAdd(const TcgV &Ptr, const TcgV &Offset);
+std::string intType(bool Signed, uint8_t LlvmSize);
+
+void ptrAdd(TcgV &Dst, const TcgV &Ptr, const TcgV &Offset);
 TcgV ternary(const TcgV &Cond, const TcgV &True, const TcgV &False);
 TcgV deref(const TcgV &Ptr, uint32_t LlvmSize, uint32_t TcgSize);
 TcgV compare(const CmpInst::Predicate &Pred, const TcgV &Src0,
              const TcgV &Src1);
-TcgV zext(const TcgV &V, uint32_t LlvmSize, uint32_t TcgSize);
-TcgV sext(const TcgV &V, uint32_t LlvmSize, uint32_t TcgSize);
+TcgV extend(bool Signed, const TcgV &V, uint32_t LlvmSize, uint32_t TcgSize);
 TcgV binop(Instruction::BinaryOps Opcode, const TcgV &Src0, const TcgV &Src1);
 
 void emitVectorPreamble(raw_ostream &Out);
