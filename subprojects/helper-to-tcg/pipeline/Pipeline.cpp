@@ -265,7 +265,9 @@ int main(int argc, char **argv) {
     }
 
     AnnotationMapTy Annotations;
-    MPM.addPass(PrepareForOptPass(Annotations, TranslateAllHelpers));
+    DebugInfoMapTy DebugInfo;
+    MPM.addPass(PrepareForOptPass(Annotations, DebugInfo,
+                                  TranslateAllHelpers));
 
     {
         FunctionPassManager FPM;
@@ -292,7 +294,7 @@ int main(int argc, char **argv) {
     //
 
     TcgGlobalMap TcgGlobals;
-    MPM.addPass(PrepareForTcgPass(TcgGlobals));
+    MPM.addPass(PrepareForTcgPass(TcgGlobals, DebugInfo));
     MPM.addPass(VerifierPass());
     {
         FunctionPassManager FPM;
@@ -313,7 +315,8 @@ int main(int argc, char **argv) {
     assert(!EC);
 
     MPM.addPass(TcgGenPass(OutSource.os(), OutHeader.os(), OutEnabled.os(),
-                           OutLog.os(), OutputHeaderFile, Annotations,
+                           OutLog.os(), OutputHeaderFile,
+                           Annotations, DebugInfo,
                            TcgGlobals));
 
     MPM.run(*M.get(), MAM);
