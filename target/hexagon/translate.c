@@ -15,9 +15,9 @@
  *  along with this program; if not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "qemu/typedefs.h"
 #define QEMU_GENERATE
 #include "qemu/osdep.h"
+#include "qemu/typedefs.h"
 #include "cpu.h"
 #include "tcg/tcg-op.h"
 #include "tcg/tcg-op-gvec.h"
@@ -1090,9 +1090,6 @@ static char store_val64_names[STORES_MAX][NAME_LEN];
 static char vstore_addr_names[VSTORES_MAX][NAME_LEN];
 static char vstore_size_names[VSTORES_MAX][NAME_LEN];
 static char vstore_pending_names[VSTORES_MAX][NAME_LEN];
-#if HEX_DEBUG
-static const char *reg_written_names_ptr[TOTAL_PER_THREAD_REGS];
-#endif
 static const char *store_addr_names_ptr[STORES_MAX];
 static const char *store_width_names_ptr[STORES_MAX];
 static const char *store_val32_names_ptr[STORES_MAX];
@@ -1110,14 +1107,6 @@ cpu_tcg_mapping tcg_global_mappings[] = {
     CPU_TCG_MAP(CPUArchState, hex_llsc_val,         llsc_val,         "llsc_val"),
     CPU_TCG_MAP(CPUArchState, hex_llsc_val_i64,     llsc_val_i64,     "llsc_val_i64"),
 
-    /*
-     * New general purpose and predicate register values,
-     * and reg_written used in debugging
-     */
-#if HEX_DEBUG
-    CPU_TCG_MAP_ARRAY(hex_reg_written,    reg_written,    reg_written_names_ptr),
-#endif
-
     /* Logging stores */
     CPU_TCG_MAP_ARRAY_OF_STRUCTS(CPUArchState, hex_store_addr,  mem_log_stores, va,     store_addr_names_ptr),
     CPU_TCG_MAP_ARRAY_OF_STRUCTS(CPUArchState, hex_store_width, mem_log_stores, width,  store_width_names_ptr),
@@ -1133,12 +1122,6 @@ static void init_cpu_reg_names(void) {
      * then copy to and array of pointers in `*_names_ptr`
      * which is easier to pass around.
      */
-#if HEX_DEBUG
-    for (int i = 0; i < TOTAL_PER_THREAD_REGS; ++i) {
-        snprintf(reg_written_names[i], NAME_LEN, "reg_written_%s", hexagon_regnames[i]);
-        reg_written_names_ptr[i] = reg_written_names[i];
-    }
-#endif
     for (int i = 0; i < STORES_MAX; ++i) {
         snprintf(store_addr_names[i],  NAME_LEN, "store_addr_%d",  i);
         snprintf(store_width_names[i], NAME_LEN, "store_width_%d", i);
