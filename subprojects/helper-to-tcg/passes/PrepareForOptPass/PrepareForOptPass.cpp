@@ -111,29 +111,6 @@ static void collectAnnotations(Module &M, AnnotationMapTy &ResultAnnotations) {
                    << "\" for function " << F->getName() << "\n";
             continue;
         }
-
-        // TODO(anjo): LLVM <= 14 doesn't preserve function annotations for
-        // declarations, allow annotations for
-        //
-        //   void ${name}();
-        //
-        // to be attached by a dummy function
-        //
-        //   void ann_${name}() {}
-        //
-        const std::string FuncName = getDemangledFunctionName(F->getName());
-        StringRef FuncNameRef(FuncName);
-        if (FuncNameRef.consume_front("ann_")) {
-            for (auto &MapF : M) {
-                const std::string NewFuncName =
-                    getDemangledFunctionName(MapF.getName());
-                if (NewFuncName == FuncNameRef) {
-                    F = &MapF;
-                    break;
-                }
-            }
-        }
-
         ResultAnnotations[F].push_back(*Ann);
     }
 }
