@@ -19,7 +19,8 @@
 
 #include "FunctionAnnotation.h"
 #include "DebugInfo.h"
-#include "backend/TcgType.h"
+#include "LinearizeBlocks.h"
+#include "TcgType.h"
 
 #include <llvm/ADT/SmallSet.h>
 #include <llvm/ADT/StringRef.h>
@@ -88,5 +89,6 @@ struct TempAllocationData {
 
 llvm::Expected<TempAllocationData>
 allocateTemporaries(const llvm::Function &F,
+                    const LinearBlocks &Blocks,
                     const AnnotationMapTy &Annotations,
                     const DebugInfoMapTy &DebugInfo);
