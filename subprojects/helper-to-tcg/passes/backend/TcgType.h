@@ -36,10 +36,6 @@ enum TcgVKind : uint8_t {
 
 #include <llvm/IR/Module.h>
 
-// Counter incremented for every TcgV created, also used in the creation of
-// unique names (e.g. varr_10 for an array).
-extern uint32_t VarIndex;
-
 struct TcgV {
     uint16_t Id = 0;
     std::string Name = "";
@@ -52,6 +48,14 @@ struct TcgV {
 
     bool ConstantExpression = false;
     bool HasName = false;
+
+    inline static uint16_t IdCounter = 0;
+    static void resetId() {
+        IdCounter = 0;
+    }
+    static uint16_t getId() {
+        return IdCounter++;
+    }
 
     static TcgV makeVector(uint32_t VectorWidthBits, uint32_t ElementWidthBits,
                            uint32_t ElementCount) {
@@ -82,7 +86,7 @@ struct TcgV {
 
     TcgV(std::string Name, uint32_t TcgSize, uint32_t LlvmSize,
          uint32_t VectorElementCount, TcgVKind Kind)
-        : Id(VarIndex++), Name(Name), TcgSize(TcgSize), LlvmSize(LlvmSize),
+        : Id(getId()), Name(Name), TcgSize(TcgSize), LlvmSize(LlvmSize),
           VectorElementCount(VectorElementCount), Kind(Kind) {
         assert(verifySize());
     }
