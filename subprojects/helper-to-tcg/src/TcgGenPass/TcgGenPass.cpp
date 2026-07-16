@@ -19,6 +19,7 @@
 #include "CmdLineCategories.hpp"
 #include "Error.hpp"
 #include "HelperName.hpp"
+#include "LinearizeBlocks.hpp"
 #include "LlvmCompat.hpp"
 #include "MapAnnotationAnalysis.hpp"
 #include "MapDebugInfoAnalysis.hpp"
@@ -102,6 +103,20 @@ translateFunction(Module &M, FunctionAnalysisManager &FAM, Function *F,
     {
         // Remove prefix for helper functions to get cleaner emitted names
         TF.IsHelper = consumeHelperPrefix(TF.Name);
+    }
+
+    // Following block of function calls make up the majority of the backend,
+    // the rest is mostly string emission.
+    {
+        // Linearize blocks, putting into a vector and breaking the LLVM IR by
+        // some replacing branches with pseudo instructions.
+        const LinearBlocks Blocks = linearizeAndOptimizeBlocks(*F);
+        LLVM_DEBUG({
+            dbgs() << "Translating " << F->getName() << "\n";
+            for (auto &BB : Blocks) {
+                dbgs() << *BB << "\n";
+            }
+        });
     }
 
     return mkError("Translation not implemented");
