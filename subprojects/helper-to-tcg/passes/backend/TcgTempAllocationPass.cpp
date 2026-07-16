@@ -24,8 +24,6 @@
 #include "backend/TcgType.h"
 #include "llvm-compat.h"
 
-#include <llvm/ADT/PostOrderIterator.h>
-#include <llvm/IR/Metadata.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/CFG.h>
 #include <llvm/IR/Constants.h>
@@ -34,6 +32,7 @@
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Intrinsics.h>
+#include <llvm/IR/Metadata.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 
@@ -141,8 +140,7 @@ static Expected<TcgV> mapInteger(TempAllocationData &TAD,
         return TAD.map(V, Tcg);
     } else if (isCallWithAnnotation(Annotations, V,
                                     AnnotationKind::ReturnsImmediate)) {
-        auto Tcg = TcgV::makeImmediate(Name.empty() ? tcg::mkName("i") : Name,
-                                       llvmToTcgSize(LlvmSize), LlvmSize);
+        auto Tcg = TcgV::makeImmediate(Name, llvmToTcgSize(LlvmSize), LlvmSize);
         return TAD.map(V, Tcg);
     } else if (isa<Argument>(V) or (flags & ForceNewValue) != 0) {
         // Argument
@@ -150,7 +148,7 @@ static Expected<TcgV> mapInteger(TempAllocationData &TAD,
         auto ArgInfoIt = TAD.Args.ArgInfoMap.find(V);
         if (ArgInfoIt != TAD.Args.ArgInfoMap.end() and
             ArgInfoIt->second == ArgImmediate) {
-            auto Tcg = TcgV::makeImmediate(Name.empty() ? tcg::mkName("i") : Name, TcgSize, LlvmSize);
+            auto Tcg = TcgV::makeImmediate(Name, TcgSize, LlvmSize);
             return TAD.map(V, Tcg);
         } else {
             auto Tcg = TcgV::makeTemp(TcgSize, LlvmSize, IrValue);
@@ -248,13 +246,15 @@ static Expected<TcgV> mapVector(TempAllocationData &TAD,
             //   <32 x i32> <i32 255, i32 255, ..., i32 255>
             // or,
             //   <32 x i32> <i32 %1, i32 %1, ..., i32 %1>
-            assert(mapInteger(TAD, Annotations, DebugInfo, FreeList, Splat, flags));
+            assert(mapInteger(TAD, Annotations, DebugInfo, FreeList, Splat,
+                              flags));
         } else {
             // Map constant elements of vector where elements differ
             //   <32 x i32> <i32 1, i32 %5, ..., i32 16>
             for (unsigned I = 0; I < Tcg.VectorElementCount; ++I) {
                 Value *V = Const->getAggregateElement(I);
-                assert(mapInteger(TAD, Annotations, DebugInfo, FreeList, V, flags));
+                assert(mapInteger(TAD, Annotations, DebugInfo, FreeList, V,
+                                  flags));
             }
         }
     }
@@ -287,7 +287,7 @@ static Expected<TcgV> mapPointer(TempAllocationData &TAD,
         } else {
             auto IsEnv = (TAD.Args.EnvPtr == V);
             auto Tcg = TcgV::makeTemp(GuestPtrSize, GuestPtrSize,
-                                            IsEnv ? IrEnv : IrPtr);
+                                      IsEnv ? IrEnv : IrPtr);
             Tcg.Name = Name;
             Tcg.HasName = !Name.empty();
             return TAD.map(V, Tcg);
@@ -351,8 +351,8 @@ static Expected<TcgV> mapValue(TempAllocationData &Data,
     } else if (isa<PointerType>(Ty)) {
         return mapPointer(Data, Annotations, DebugInfo, FreeList, V, flags);
     } else if (isa<VectorType>(Ty)) {
-        return mapVector(Data, Annotations, DebugInfo, FreeList, V, cast<VectorType>(Ty),
-                         flags);
+        return mapVector(Data, Annotations, DebugInfo, FreeList, V,
+                         cast<VectorType>(Ty), flags);
     }
 
     return mkError("Unable to map value ", V);
@@ -403,31 +403,31 @@ getOperands(const Instruction *const I) {
 // use of an argument is found between the old mapping
 // and the new.
 static bool isRetMapValid(Arguments &Args,
-                          po_iterator<const Function *> BbBegin,
-                          po_iterator<const Function *> BbEnd,
-                          BasicBlock::const_reverse_iterator IBegin,
-                          BasicBlock::const_reverse_iterator IEnd,
+                          LinearBlocks::const_reverse_iterator BeginBB,
+                          LinearBlocks::const_reverse_iterator EndBB,
+                          BasicBlock::const_reverse_iterator BeginInst,
+                          BasicBlock::const_reverse_iterator EndInst,
                           const Value *RetV) {
-    auto BbIt = BbBegin;
-    auto IIt = IBegin;
+    auto ItBB = BeginBB;
+    auto ItInst = BeginInst;
 
     do {
         do {
-            if (cast<Value>(&*IIt) == RetV) {
+            const Instruction &I = *ItInst;
+            if (cast<Value>(&I) == RetV) {
                 return true;
             }
-
-            for (auto &V : getOperands(&*IIt)) {
+            for (auto &V : getOperands(&I)) {
                 if (isa<Argument>(V) and Args.ArgInfoMap[V] != ArgImmediate) {
                     return false;
                 }
             }
-        } while (++IIt != IEnd);
+        } while (++ItInst != EndInst);
 
-        ++BbIt;
-        IEnd = (*BbIt)->rend();
-        IIt = (*BbIt)->rbegin();
-    } while (BbIt != BbEnd);
+        ++ItBB;
+        EndInst = (*ItBB)->rend();
+        ItInst = (*ItBB)->rbegin();
+    } while (ItBB != EndBB);
 
     return false;
 }
@@ -490,7 +490,9 @@ static void removeDefinedVariable(TempAllocationData &Data,
 }
 
 Expected<TempAllocationData>
-allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations, const DebugInfoMapTy &DebugInfo) {
+allocateTemporaries(const Function &F, const LinearBlocks &Blocks,
+                    const AnnotationMapTy &Annotations,
+                    const DebugInfoMapTy &DebugInfo) {
     TempAllocationData Data;
     FreeListVector FreeList;
 
@@ -552,12 +554,6 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations, const
                                           IntTy->getBitWidth(), IrValue);
     }
 
-    // Begin/end iterators over basic blocks in the function. Used for checking
-    // that the initial return value map is valid and later used for iterating
-    // over basic blocks.
-    auto ItBbBegin = po_begin(&F);
-    auto ItBbEnd = po_end(&F);
-
     // Skip mov's to return value if possible, results of previous
     // instructions might have been assigned the return value.
     //
@@ -567,15 +563,17 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations, const
     //   3. No use of an argument has occured after the definition of the
     //      value being returned.
     {
-        const Instruction &I = *ItBbBegin->rbegin();
+        auto Begin = Blocks.rbegin();
+        auto End = Blocks.rend();
+        const Instruction &I = *(*Begin)->rbegin();
 
         auto Ret = dyn_cast<ReturnInst>(&I);
         if (Ret and Ret->getNumOperands() == 1) {
             Value *RetV = Ret->getReturnValue();
             bool ValidRetV = !isa<Argument>(RetV) and !isa<ConstantInt>(RetV);
-            if (ValidRetV and isRetMapValid(Data.Args, ItBbBegin, ItBbEnd,
-                                            (*ItBbBegin)->rbegin(),
-                                            (*ItBbBegin)->rend(), RetV)) {
+            if (ValidRetV and
+                isRetMapValid(Data.Args, Begin, End, (*Begin)->rbegin(),
+                              (*Begin)->rend(), RetV)) {
                 assert(Data.hasReturnValue());
                 Data.Map.try_emplace(RetV, Data.ReturnValue);
                 Data.flags |= SkipReturnMov;
@@ -596,11 +594,12 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations, const
 
     bool SeenArgUse = false;
 
-    for (auto ItBb = ItBbBegin; ItBb != ItBbEnd; ++ItBb) {
-        const BasicBlock *BB = *ItBb;
+    for (auto ItBB = Blocks.rbegin(), ItBBEnd = Blocks.rend(); ItBB != ItBBEnd; ++ItBB) {
+        const BasicBlock *BB = *ItBB;
         // Loop over instructions in the basic block in reverse
-        for (auto IIt = BB->rbegin(), IEnd = BB->rend(); IIt != IEnd; ++IIt) {
-            const Instruction &I = *IIt;
+        for (auto ItInst = BB->rbegin(), ItInstEnd = BB->rend();
+             ItInst != ItInstEnd; ++ItInst) {
+            const Instruction &I = *ItInst;
             if (shouldSkipInstruction(&I, Data.flags & SkipReturnMov)) {
                 continue;
             }
@@ -622,25 +621,34 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations, const
                          Data.Map.find(Arg) != Data.Map.end())) {
                         errs() << " (forward)\n";
                         // Propagate forward
-                        Expected<TcgV> Tcg =
-                            mapValue(Data, Annotations, DebugInfo, FreeList, Arg);
+                        Expected<TcgV> Tcg = mapValue(Data, Annotations,
+                                                      DebugInfo, FreeList, Arg);
                         assert(Tcg);
 
-                        errs() << "      > Arg TcgSize: " << Tcg.get().TcgSize << "\n";
-                        errs() << "      > Ret TcgSize: " << It->second.TcgSize << "\n";
-                        errs() << "      > Arg LlvmSize: " << (int) Tcg.get().LlvmSize << "\n";
-                        errs() << "      > Ret LlvmSize: " << (int) It->second.LlvmSize << "\n";
-                        errs() << "      > Arg Kind: " << (int) Tcg.get().Kind << "\n";
-                        errs() << "      > Ret Kind: " << (int) It->second.Kind << "\n";
+                        errs() << "      > Arg TcgSize: " << Tcg.get().TcgSize
+                               << "\n";
+                        errs() << "      > Ret TcgSize: " << It->second.TcgSize
+                               << "\n";
+                        errs() << "      > Arg LlvmSize: "
+                               << (int)Tcg.get().LlvmSize << "\n";
+                        errs() << "      > Ret LlvmSize: "
+                               << (int)It->second.LlvmSize << "\n";
+                        errs() << "      > Arg Kind: " << (int)Tcg.get().Kind
+                               << "\n";
+                        errs() << "      > Ret Kind: " << (int)It->second.Kind
+                               << "\n";
 
                         uint32_t TcgSize = It->second.TcgSize;
                         uint8_t LlvmSize = It->second.LlvmSize;
-                        uint8_t VectorElementCount = It->second.VectorElementCount;
+                        uint8_t VectorElementCount =
+                            It->second.VectorElementCount;
                         TcgVKind Kind = It->second.Kind;
                         It->second = Tcg.get();
                         It->second.LlvmSize = LlvmSize;
                         It->second.VectorElementCount = VectorElementCount;
-                        if (Kind == IrPtrToOffset and (Tcg.get().Kind == IrPtrToOffset or Tcg.get().Kind == IrPtr)) {
+                        if (Kind == IrPtrToOffset and
+                            (Tcg.get().Kind == IrPtrToOffset or
+                             Tcg.get().Kind == IrPtr)) {
                             It->second.TcgSize = TcgSize;
                         }
                         if (Kind == IrPtrToOffset and Tcg.get().Kind == IrPtr) {
@@ -649,21 +657,27 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations, const
 
                         errs() << "      Arg: " << *Arg << "\n";
                         errs() << "      Ret: " << It->second.Id << "\n";
-                        errs() << "      < Arg TcgSize: " << Tcg.get().TcgSize << "\n";
-                        errs() << "      < Ret TcgSize: " << It->second.TcgSize << "\n";
-                        errs() << "      < Arg LlvmSize: " << (int) Tcg.get().LlvmSize << "\n";
-                        errs() << "      < Ret LlvmSize: " << (int) It->second.LlvmSize << "\n";
-                        errs() << "      < Arg Kind: " << (int) Tcg.get().Kind << "\n";
-                        errs() << "      < Ret Kind: " << (int) It->second.Kind << "\n";
+                        errs() << "      < Arg TcgSize: " << Tcg.get().TcgSize
+                               << "\n";
+                        errs() << "      < Ret TcgSize: " << It->second.TcgSize
+                               << "\n";
+                        errs() << "      < Arg LlvmSize: "
+                               << (int)Tcg.get().LlvmSize << "\n";
+                        errs() << "      < Ret LlvmSize: "
+                               << (int)It->second.LlvmSize << "\n";
+                        errs() << "      < Arg Kind: " << (int)Tcg.get().Kind
+                               << "\n";
+                        errs() << "      < Ret Kind: " << (int)It->second.Kind
+                               << "\n";
                     } else {
                         errs() << " (backward)\n";
                         // Propagate back
                         TcgV Propagated = It->second;
-                        //if (Propagated.Kind == IrPtrToOffset and
-                        //    Data.Map.find(Arg) != Data.Map.end()) {
-                        //    Propagated.
-                        //}
-                        // TODO(anjo): Nasty
+                        // if (Propagated.Kind == IrPtrToOffset and
+                        //     Data.Map.find(Arg) != Data.Map.end()) {
+                        //     Propagated.
+                        // }
+                        //  TODO(anjo): Nasty
                         if (auto *IntTy =
                                 dyn_cast<IntegerType>(Arg->getType())) {
                             Propagated.LlvmSize = IntTy->getBitWidth();
@@ -672,9 +686,12 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations, const
 
                         errs() << "      Arg: " << *Arg << "\n";
                         errs() << "      Ret: " << It->second.Id << "\n";
-                        errs() << "      Tcg: " << (int)It->second.TcgSize << "\n";
-                        errs() << "      Llvm: " << (int)It->second.LlvmSize << "\n";
-                        errs() << "      Kind: " << (int)It->second.Kind << "\n";
+                        errs()
+                            << "      Tcg: " << (int)It->second.TcgSize << "\n";
+                        errs() << "      Llvm: " << (int)It->second.LlvmSize
+                               << "\n";
+                        errs()
+                            << "      Kind: " << (int)It->second.Kind << "\n";
                     }
                     continue;
                 }
@@ -717,7 +734,7 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations, const
                 errs() << "    Arg: " << *V << "\n";
                 errs() << "    Ret: " << Tcg.get().Id << "\n";
                 errs() << "      Tcg: " << Tcg.get().TcgSize << "\n";
-                errs() << "      Llvm: " << (int) Tcg.get().LlvmSize << "\n";
+                errs() << "      Llvm: " << (int)Tcg.get().LlvmSize << "\n";
                 errs() << "      Kind: " << Tcg.get().Kind << "\n";
 
                 // If our value V got mapped to the return value,
@@ -728,15 +745,15 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations, const
                 // in the case that arguments and the return value overlap.
                 if (Data.hasReturnValue() and *Tcg == Data.ReturnValue) {
                     bool Valid =
-                        isRetMapValid(Data.Args, ItBb, ItBbEnd, IIt, IEnd, V);
+                        isRetMapValid(Data.Args, ItBB, ItBBEnd, ItInst, ItInstEnd, V);
                     if (!SeenArgUse and Valid) {
                         continue;
                     }
 
                     // The mapping was not valid, erase it and assign a new one
                     Data.Map.erase(V);
-                    Expected<TcgV> Tcg =
-                        mapValue(Data, Annotations, DebugInfo, FreeList, V, Flags);
+                    Expected<TcgV> Tcg = mapValue(Data, Annotations, DebugInfo,
+                                                  FreeList, V, Flags);
                     if (!Tcg) {
                         return Tcg.takeError();
                     }
@@ -754,7 +771,8 @@ allocateTemporaries(const Function &F, const AnnotationMapTy &Annotations, const
     // The above only maps arguments that are actually used, make a final pass
     // over the arguments to map unused and immediate arguments.
     for (auto V : Data.Args.Args) {
-        Expected<TcgV> Arg = mapValue(Data, Annotations, DebugInfo, FreeList, V);
+        Expected<TcgV> Arg =
+            mapValue(Data, Annotations, DebugInfo, FreeList, V);
         if (!Arg) {
             return Arg.takeError();
         }
