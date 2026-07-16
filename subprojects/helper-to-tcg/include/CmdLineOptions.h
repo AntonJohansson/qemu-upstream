@@ -41,3 +41,8 @@ extern llvm::cl::opt<bool> OutputDispatcher;
 extern llvm::cl::opt<bool> AllowDeclCall;
 extern llvm::cl::opt<bool> ForwardContext;
 extern llvm::cl::opt<bool> EmitVectorPreamble;
+extern llvm::cl::opt<uint32_t> MaxVectorInstructions;
+extern llvm::cl::opt<uint32_t> MaxVectorTempBytes;
+extern llvm::cl::opt<std::string> UserPCRelBranchFunc;
+extern llvm::cl::opt<std::string> UserPCRelBranchFallthroughFunc;
+extern llvm::cl::opt<std::string> UserPCRelBranchConditionalFunc;
