@@ -26,20 +26,24 @@
 
 using namespace llvm;
 
+// Define an array PseudoInstName[] indexed by the PseudoInst enum, mapping
+// to a string representation of the enum.
 #define PSEUDO_INST_DEF(name, ret, args) #name
 static const char *PseudoInstName[] = {
 #include "PseudoInst.inc"
 };
 #undef PSEUDO_INST_DEF
 
-#define PSEUDO_INST_ARGVEC(...)                                                \
-    (sizeof((PseudoInstArg[]){__VA_ARGS__}) / sizeof(PseudoInstArg))
+// Define an array PseudoInstArgTypes[] indexed by the PseudoInst enum, mapping
+// to an array of enums representing allowed argument types.
+#define PSEUDO_INST_ARGVEC(...) {__VA_ARGS__}
 
 #define PSEUDO_INST_DEF(name, ret, args) args
-static uint8_t PseudoInstArgCount[] = {
+static const SmallVector<PseudoInstArg, 6> PseudoInstArgTypes[] = {
 #include "PseudoInst.inc"
 };
 #undef PSEUDO_INST_DEF
+#undef PSEUDO_INST_ARGVEC
 
 // In order to map from a Function * to a PseudoInst, we keep a map
 // of all Functions created, this simplifies mapping of callee's to
@@ -57,8 +61,7 @@ static DenseMap<Function *, PseudoInst> MapFuncToInst;
 //
 // LLVM has an implementation of a similar function used by intrinsics,
 // called getMangledTypeStr, but it's not exposed.
-inline std::string getMangledTypeStr(Type *Ty)
-{
+inline std::string getMangledTypeStr(Type *Ty) {
     std::string TypeStr = "";
     llvm::raw_string_ostream TypeStream(TypeStr);
     switch (Ty->getTypeID()) {
@@ -93,12 +96,17 @@ inline std::string getMangledTypeStr(Type *Ty)
 
 const char *pseudoInstName(PseudoInst Inst) { return PseudoInstName[Inst]; }
 
-uint8_t pseudoInstArgCount(PseudoInst Inst) { return PseudoInstArgCount[Inst]; }
+uint8_t pseudoInstArgCount(PseudoInst Inst) {
+    return PseudoInstArgTypes[Inst].size();
+}
+
+llvm::ArrayRef<PseudoInstArg> pseudoInstArgTypes(PseudoInst Inst) {
+    return PseudoInstArgTypes[Inst];
+}
 
 llvm::FunctionCallee pseudoInstFunction(llvm::Module &M, PseudoInst Inst,
                                         llvm::Type *RetType,
-                                        llvm::ArrayRef<llvm::Type *> ArgTypes)
-{
+                                        llvm::ArrayRef<llvm::Type *> ArgTypes) {
     auto *FT = llvm::FunctionType::get(RetType, ArgTypes, false);
 
     std::string FnName{PseudoInstName[Inst]};
@@ -122,8 +130,7 @@ llvm::FunctionCallee pseudoInstFunction(llvm::Module &M, PseudoInst Inst,
 }
 
 // Takes value as convenience
-PseudoInst getPseudoInstFromCall(const CallInst *Call)
-{
+PseudoInst getPseudoInstFromCall(const CallInst *Call) {
     Function *F = Call->getCalledFunction();
 
     auto It = MapFuncToInst.find(F);
