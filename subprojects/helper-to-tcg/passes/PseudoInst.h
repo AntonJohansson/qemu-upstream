@@ -33,6 +33,7 @@
 // to the same value in TCG.
 
 enum PseudoInstArg {
+    ArgAny,
     ArgInt,
     ArgVec,
     ArgPtr,
@@ -40,6 +41,8 @@ enum PseudoInstArg {
     ArgVoid,
 };
 
+// Define an enum PseudoInst consiting of the names of pseudo instructions
+// defined in PseudoInst.inc.
 #define PSEUDO_INST_DEF(name, ret, args) name
 enum PseudoInst : uint8_t {
 #include "PseudoInst.inc"
@@ -50,6 +53,7 @@ enum PseudoInst : uint8_t {
 // pseudo instruction.
 const char *pseudoInstName(PseudoInst Inst);
 uint8_t pseudoInstArgCount(PseudoInst Inst);
+llvm::ArrayRef<PseudoInstArg> pseudoInstArgTypes(PseudoInst Inst);
 
 // Maps PseudoInst + return/argument types to a FunctionCallee that can be
 // called.
