@@ -16,15 +16,18 @@
 //
 
 #include "CanonicalizeIR.h"
+#include "CmdLineOptions.h"
 #include "Demangle.h"
 #include "PseudoInst.h"
 #include "llvm-compat.h"
 #include "llvm/IR/PassManager.h"
+#include "llvm/IR/User.h"
 
 #include <llvm/ADT/PostOrderIterator.h>
 #include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallSet.h>
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/Analysis/RegionInfo.h>
 #include <llvm/Analysis/VectorUtils.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DerivedTypes.h>
@@ -45,11 +48,9 @@ using namespace PatternMatch;
 
 // Needed to track and remove instructions not handled by a subsequent dead code
 // elimination, this applies to calls to pseudo instructions in particular.
-//
-// TODO: Can we instead make pseudo instructions side effect free via
-// attributes?
 using EraseInstVec = SmallVector<Instruction *, 16>;
 using UsageCountMap = DenseMap<Value *, uint16_t>;
+using ExitSet = SmallSet<BasicBlock *, 2>;
 
 // Helper function to remove an instruction only if all uses have been removed.
 // This way we can keep track instruction uses without having to modify the IR,
@@ -93,17 +94,18 @@ static void convertImmediateSelectAccessGlobal(EraseInstVec &InstToErase,
                                                Module &M, CallInst *Call);
 static void convertImmediateDeclCall(EraseInstVec &InstToErase, Module &M,
                                      CallInst *Call);
+static void convertUserBranchInstructions(Module &M,
+                                          DominatorTreeAnalysis::Result &DT,
+                                          const ExitSet &Exits, CallInst *Call);
 static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
                                                Module &M, StoreInst *Store);
-//static void contertVecLoadToIdentity(EraseInstVec &InstToErase,
-//                                     Module &M, LoadInst *Load);
-static void convertICmpBrToPseudInst(LLVMContext &Context,
-                                     EraseInstVec &InstToErase, Module &M,
-                                     Instruction *I, BasicBlock *NextBb);
 
 void canonicalizeIR(Module &M, ModuleAnalysisManager &MAM) {
     auto &FAM =
         MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager();
+    const bool HasUserBranches = !UserPCRelBranchFunc.empty() and
+                                 !UserPCRelBranchConditionalFunc.empty() and
+                                 !UserPCRelBranchFallthroughFunc.empty();
     for (Function &F : M) {
         if (F.isDeclaration()) {
             continue;
@@ -111,13 +113,16 @@ void canonicalizeIR(Module &M, ModuleAnalysisManager &MAM) {
 
         EraseInstVec InstToErase;
         UsageCountMap UsageMap;
-        LLVMContext &Context = F.getContext();
-        SmallSet<BasicBlock *, 2> Exits;
+        ExitSet Exits;
         auto &DT = FAM.getResult<DominatorTreeAnalysis>(F);
 
-        for (auto &Bb : F) {
-            if (isa<ReturnInst>(Bb.getTerminator())) {
-                Exits.insert(&Bb);
+        // Collect basic blocks which exit the function, needed to support
+        // user-supplied branch calls, and correctly handle conditional branches
+        if (HasUserBranches) {
+            for (auto &BB : F) {
+                if (isa<ReturnInst>(BB.getTerminator())) {
+                    Exits.insert(&BB);
+                }
             }
         }
 
@@ -153,43 +158,8 @@ void canonicalizeIR(Module &M, ModuleAnalysisManager &MAM) {
                 convertReturnAddrToPseudoInst(M, Call);
                 convertImmediateSelectAccessGlobal(InstToErase, M, Call);
                 convertImmediateDeclCall(InstToErase, M, Call);
-                {
-
-                    const std::string Name = getDemangledFunctionName(
-                        Call->getCalledFunction()->getName());
-                    // TODO(anjo): ??
-                    if (Name == "xqci_jump_pcrel") {
-                        BasicBlock *Bb = Call->getParent();
-                        bool DominatesAllExits = true;
-                        for (BasicBlock *E : Exits) {
-                            if (!DT.dominates(Bb, E)) {
-                                DominatesAllExits = false;
-                            }
-                        }
-                        if (!DominatesAllExits) {
-                            for (BasicBlock *E : Exits) {
-                                IRBuilder<> Builder(E->getTerminator());
-                                FunctionCallee Fn =
-                                    pseudoInstFunction(M, JumpPCRelFallthrough,
-                                                       Builder.getVoidTy(), {});
-                                auto *F = cast<Function>(Fn.getCallee());
-                                Builder.CreateCall(F, {});
-                            }
-                            {
-                                IRBuilder<> Builder(Call);
-                                assert(Call->getNumOperands() == 2);
-                                FunctionCallee Fn = pseudoInstFunction(
-                                    M, JumpPCRelConditional,
-                                    Builder.getVoidTy(),
-                                    {Call->getArgOperand(0)->getType()});
-                                auto *F = cast<Function>(Fn.getCallee());
-                                auto *NewCall = Builder.CreateCall(
-                                    F, {Call->getArgOperand(0)});
-                                Call->replaceAllUsesWith(NewCall);
-                                InstToErase.push_back(Call);
-                            }
-                        }
-                    }
+                if (HasUserBranches) {
+                    convertUserBranchInstructions(M, DT, Exits, Call);
                 }
             }
 
@@ -197,26 +167,6 @@ void canonicalizeIR(Module &M, ModuleAnalysisManager &MAM) {
             // run last
             if (auto *Store = dyn_cast<StoreInst>(&I)) {
                 convertVecStoreBitcastToPseudoInst(InstToErase, M, Store);
-            }
-            //if (auto *Load = dyn_cast<LoadInst>(&I)) {
-            //    convertVecLoadToIdentity(InstToErase, M, Load);
-            //}
-        }
-
-        // Perform a second pass over the instructions. Can be combined with the
-        // above by using a worklist and making sure we have access to the
-        // BasicBlock.
-        //
-        // Depends on icmp,select -> @movcond
-        ReversePostOrderTraversal<Function *> RPOT(&F);
-        for (auto BbIt = RPOT.begin(); BbIt != RPOT.end(); ++BbIt) {
-            BasicBlock &BB = **BbIt;
-
-            auto NextIt = BbIt;
-            BasicBlock *NextBb = &**(++NextIt);
-
-            for (Instruction &I : BB) {
-                convertICmpBrToPseudInst(Context, InstToErase, M, &I, NextBb);
             }
         }
 
@@ -882,6 +832,50 @@ static void convertImmediateDeclCall(EraseInstVec &InstToErase, Module &M,
     Call->replaceAllUsesWith(NewSelect);
 }
 
+static void convertUserBranchInstructions(Module &M,
+                                          DominatorTreeAnalysis::Result &DT,
+                                          const ExitSet &Exits,
+                                          CallInst *Call) {
+    const std::string Name =
+        getDemangledFunctionName(Call->getCalledFunction()->getName());
+    if (Name != UserPCRelBranchFunc) {
+        return;
+    }
+
+    // Make sure the user-supplied functions extist and have the correct
+    // signature.
+    Function *BranchF = M.getFunction(UserPCRelBranchFunc);
+    Function *CondF = M.getFunction(UserPCRelBranchConditionalFunc);
+    Function *FallF = M.getFunction(UserPCRelBranchFallthroughFunc);
+    if (!CondF or !FallF or BranchF->getType() != CondF->getType() or
+        FallF->getType()->getFunctionNumParams()) {
+        return;
+    }
+
+    BasicBlock *BB = Call->getParent();
+    bool DominatesAllExits = true;
+    for (BasicBlock *E : Exits) {
+        if (!DT.dominates(BB, E)) {
+            DominatesAllExits = false;
+        }
+    }
+    // If the call to the user-supplied pc-relative jump function dominates all
+    // exit blocks, then leave it be, it's a single relative jump with one exit.
+    if (DominatesAllExits) {
+        return;
+    }
+
+    // Otherwise add a fallthrough operation to each exit block.
+    for (BasicBlock *E : Exits) {
+        IRBuilder<> Builder(E->getTerminator());
+        Builder.CreateCall(FallF, {});
+    }
+
+    // And replace the current jump operation with a "conditinal" one, so
+    // QEMU knows how to chain the generated code.
+    Call->setCalledFunction(CondF);
+}
+
 //
 // Following functions help with converting between different types of
 // instructions to pseudo instructions, particularly ones that write
@@ -1017,13 +1011,12 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
         Instruction *Inst = cast<Instruction>(ValueOp);
         PseudoInst NewInst = instructionToStorePseudoInst(BinOp->getOpcode());
         IRBuilder<> Builder(Store);
-        const unsigned ArgCount = pseudoInstArgCount(NewInst);
         // Add one to account for extra store pointer
         // argument of Vec*Store pseudo instructions.
-        assert(ArgCount > 0 and ArgCount - 1 <= Inst->getNumOperands());
+        const uint8_t SharedArgCount = pseudoInstArgCount(NewInst) - 1;
         Types.push_back(PtrTy);
         Args.push_back(PtrOp);
-        for (unsigned I = 0; I < ArgCount - 1; ++I) {
+        for (unsigned I = 0; I < SharedArgCount; ++I) {
             Value *Op = Inst->getOperand(I);
             Types.push_back(Op->getType());
             Args.push_back(Op);
@@ -1052,16 +1045,15 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
             Instruction *Inst = cast<Instruction>(ValueOp);
             PseudoInst NewInst =
                 intrinsicToStorePseudoInst(F->getIntrinsicID());
-            const unsigned ArgCount = pseudoInstArgCount(NewInst);
             // Add one to account for extra store pointer
             // argument of Vec*Store pseudo instructions.
-            assert(ArgCount > 0 and ArgCount - 1 <= Inst->getNumOperands());
+            const uint8_t SharedArgCount = pseudoInstArgCount(NewInst) - 1;
             IRBuilder<> Builder(Store);
             SmallVector<Type *, 8> ArgTys;
             SmallVector<Value *, 8> Args;
             ArgTys.push_back(PtrTy);
             Args.push_back(PtrOp);
-            for (unsigned I = 0; I < ArgCount - 1; ++I) {
+            for (unsigned I = 0; I < SharedArgCount; ++I) {
                 Value *Op = Inst->getOperand(I);
                 ArgTys.push_back(Op->getType());
                 Args.push_back(Op);
@@ -1094,11 +1086,12 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
         Instruction *Inst = cast<Instruction>(ValueOp);
 
         PseudoInst NewInst = instructionToStorePseudoInst(Inst->getOpcode());
-        const uint8_t ArgCount = pseudoInstArgCount(NewInst);
         // Add one to account for extra store pointer
         // argument of Vec*Store pseudo instructions.
-        assert(ArgCount > 0 and
-               ArgCount - 1 <= (uint8_t)Inst->getNumOperands());
+        const uint8_t SharedArgCount = pseudoInstArgCount(NewInst) - 2;
+
+        assert(SharedArgCount > 0 and
+               SharedArgCount <= (uint8_t)Inst->getNumOperands());
         IRBuilder<> Builder(Store);
         SmallVector<Type *, 8> ArgTys;
         SmallVector<Value *, 8> Args;
@@ -1109,7 +1102,7 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
             SizeTy,
             cast<VectorType>(ValueTy)->getElementType()->getIntegerBitWidth()));
         Args.push_back(PtrOp);
-        for (uint8_t I = 0; I < ArgCount - 1; ++I) {
+        for (uint8_t I = 0; I < SharedArgCount; ++I) {
             Value *Op = Inst->getOperand(I);
             ArgTys.push_back(Op->getType());
             Args.push_back(Op);
@@ -1127,165 +1120,4 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
         InstToErase.push_back(cast<Instruction>(ValueOp));
     }
     InstToErase.push_back(Store);
-}
-
-// For load of a vector from a bitcasted pointer, fold the bitcast and load into
-// a pseudo instruction to match post-LLVM-14 opaque pointer IR
-//
-//   %3 = bitcast i8* %1 to <NxM>*
-//   %4 = load <NxM>, <NxM>* %3
-//
-// to
-//
-//   %4 = call @VecLoad.*(%1)
-//
-// static void convertVecLoadToIdentity(EraseInstVec &InstToErase,
-//                                      Module &M, LoadInst *Load) {
-//    Type *LoadTy = Load->getType();
-//    if (!LoadTy->isVectorTy()) {
-//        return;
-//    }
-//
-//    auto *Bitcast = dyn_cast<BitCastInst>(Load->getPointerOperand());
-//    if (!Bitcast) {
-//        return;
-//    }
-//    Value *PtrOp = Bitcast->getOperand(0);
-//
-//    IRBuilder<> Builder(Load);
-//    FunctionCallee Fn =
-//        pseudoInstFunction(M, VecLoad, LoadTy, {PtrOp->getType()});
-//    auto *Call = Builder.CreateCall(Fn, {PtrOp});
-//
-//    Load->replaceAllUsesWith(Call);
-//
-//    InstToErase.push_back(Load);
-//}
-
-//
-// Convert
-//
-//   %cond = icmp [cond] i32 %0, i32 %1
-//   br i1 %cond, label %true, label %false
-//
-// to
-//
-//   call void @brcond.[cond].i32(i32 %0, i32 %1, label %true.exit,
-//   label %false) br i1 %cond, label %true, label %false !dead-branch
-//
-// note the old branch still remains as @brcond.* is not an actual
-// branch instruction. Removing the old branch would result in broken
-// IR.
-//
-// Additionally if the %false basic block immediatly succeeds the
-// current one, we can ignore the false branch and fallthrough, this is
-// indicated via !fallthrough metadata on the call.
-//
-// TODO: Consider using a ConstantInt i1 arguments instead. Metadata is
-// fragile and does not survive optimization. We do not run any more
-// optimization passes, but this could be a source of future headache.
-static void convertICmpBrToPseudInst(LLVMContext &Context,
-                                     EraseInstVec &InstToErase, Module &M,
-                                     Instruction *I, BasicBlock *NextBb) {
-    auto *ICmp = dyn_cast<ICmpInst>(I);
-    if (!ICmp) {
-        return;
-    }
-
-    // Since we want to remove the icmp instruction we ensure that
-    // all uses are branch instructions that can be converted into
-    // @brcond.* calls.
-    for (User *U : ICmp->users()) {
-        if (!isa<BranchInst>(U)) {
-            return;
-        }
-    }
-
-    Value *Op0 = ICmp->getOperand(0);
-    Value *Op1 = ICmp->getOperand(1);
-    auto *CmpIntTy = dyn_cast<IntegerType>(Op0->getType());
-    if (!CmpIntTy) {
-        return;
-    }
-    for (User *U : ICmp->users()) {
-        auto *Br = cast<BranchInst>(U);
-
-        BasicBlock *True = Br->getSuccessor(0);
-        BasicBlock *False = Br->getSuccessor(1);
-
-        bool TrueUnreachable =
-            True->getTerminator()->getOpcode() == Instruction::Unreachable and
-            False->getTerminator()->getOpcode() != Instruction::Unreachable;
-
-        // If the next basic block is either of our true/false
-        // branches, we can fallthrough instead of branching.
-        bool Fallthrough = (NextBb == True or NextBb == False);
-
-        // If the succeeding basic block is the true branch we
-        // invert the condition so we can !fallthrough instead.
-        ICmpInst::Predicate Predicate;
-        if (NextBb == True or (TrueUnreachable and NextBb == False)) {
-            std::swap(True, False);
-            Predicate = ICmp->getInversePredicate();
-        } else {
-            Predicate = ICmp->getPredicate();
-        }
-
-        IRBuilder<> Builder(Br);
-        FunctionCallee Fn = pseudoInstFunction(
-            M, Brcond, Builder.getVoidTy(),
-            {CmpIntTy, CmpIntTy, CmpIntTy, True->getType(), False->getType()});
-        CallInst *Call = Builder.CreateCall(
-            Fn, {ConstantInt::get(CmpIntTy, Predicate), Op0, Op1, True, False});
-
-        if (Fallthrough) {
-            MDTuple *N = MDNode::get(Context, MDString::get(Context, ""));
-            Call->setMetadata("fallthrough", N);
-        }
-
-        //
-        // We need to keep the BB of the true branch alive
-        // so that we can iterate over the CFG as usual
-        // using LLVM. Our custom "opcode" @Brcond is not an
-        // actual branch, so LLVM does not understand that
-        // we can branch to the true branch.
-        //
-        // For this reason we emit an extra dead branch
-        // to the true branch, and tag it as dead using
-        // metadata. The backend can later check that if
-        // this metadata is present and ignore the branch.
-        //
-        // Another idea:
-        //    What we could do instead is to
-        //    linearize the CFG before this point, i.e.
-        //    establish the order we want to emit all BBs
-        //    in, in say an array. We can then iterate
-        //    over this array instead, note this can only
-        //    happen in the later stages of the pipeline
-        //    where we don't rely on LLVM for any extra work.
-        //
-        //    Keeping our own linear array would also allow
-        //    us to optimize brconds for fallthroughs, e.g.
-        //    check if any of the basic blocks we branch to
-        //    is the next basic block, and if so we can adjust
-        //    the condition accordingly.
-        //    (We do this currently, but this assumes the
-        //    iteration order here is the same as in the
-        //    backend.)
-        //
-        // Note also: LLVM expectects the BB to end in a single
-        // branch.
-        //
-        // TODO: Get rid of metadata in favour of ConstantInt(1)
-        //
-        BranchInst *DeadBranch =
-            Builder.CreateCondBr(ConstantInt::getFalse(Context), True, False);
-        {
-            MDTuple *N = MDNode::get(Context, MDString::get(Context, ""));
-            DeadBranch->setMetadata("dead-branch", N);
-        }
-
-        InstToErase.push_back(Br);
-    }
-    InstToErase.push_back(ICmp);
 }
