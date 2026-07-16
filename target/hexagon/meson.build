@@ -330,6 +330,7 @@ if helper_to_tcg_enabled
         input: [ll],
         depends: [helper_to_tcg_pipeline, analyze_funcs_generated, helper_funcs_generated, helper_protos_generated],
         command: [helper_to_tcg_pipeline,
+                  '--output-dispatcher',
                   '--temp-vector-block=tmp_vmem',
                   '--mmu-index-function=get_tb_mmu_index',
                   '--tcg-global-mappings=tcg_global_mappings',
@@ -370,7 +371,7 @@ if idef_parser_enabled and 'hexagon-linux-user' in target_dirs
     idef_parser_input_generated = custom_target(
         'idef_parser_input.h.inc',
         output: 'idef_parser_input.h.inc',
-        depends: [semantics_generated, ] + idef_dep_extra,
+        depends: [semantics_generated] + idef_dep_extra,
         depend_files: [hex_common_py],
         command: [python, files('gen_idef_parser_funcs.py'), semantics_generated, '@OUTPUT@'] + idef_command_extra
     )
