@@ -17,6 +17,7 @@
 
 #include "llvm-compat.h"
 #include "Demangle.h"
+#include "llvm/Support/CodeGen.h"
 
 #include <llvm/CodeGen/CommandFlags.h>
 
@@ -80,11 +81,18 @@ llvm::TargetMachine *getTargetMachine(llvm::Triple &TheTriple) {
         llvm::codegen::getExplicitRelocModel(),
         llvm::codegen::getExplicitCodeModel(), Level);
 #else 
+        errs() << " 1: " << TheTriple.getTriple() << "\n";
+        errs() << " 2: " << llvm::codegen::getCPUStr() << "\n";
+        errs() << " 3: " << llvm::codegen::getFeaturesStr() << "\n";
+        //errs() << " 4: " << llvm::codegen::getExplicitRelocModel() << "\n";
+        //errs() << " 5: " << llvm::codegen::getExplicitCodeModel() << "\n";
+    fflush(stderr);
     return TheTarget->createTargetMachine(
         TheTriple.getTriple(), llvm::codegen::getCPUStr(),
         llvm::codegen::getFeaturesStr(), Options,
-        llvm::codegen::getExplicitRelocModel(),
-        llvm::codegen::getExplicitCodeModel(), Level);
+        std::nullopt,
+        std::nullopt,
+        Level);
 #endif
 }
 
