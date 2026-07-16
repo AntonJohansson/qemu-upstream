@@ -50,6 +50,7 @@ sources = [
     'passes/PrepareForTcgPass/IdentityMap.cpp',
     'passes/backend/TcgTempAllocationPass.cpp',
     'passes/backend/TcgEmit.cpp',
+    'passes/backend/LinearizeBlocks.cpp',
 ]
 
 clang = bindir / 'clang'
