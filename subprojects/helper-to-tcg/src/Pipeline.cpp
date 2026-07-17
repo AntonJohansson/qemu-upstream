@@ -190,7 +190,8 @@ int main(int argc, char **argv) {
     }
 
     AnnotationMapTy Annotations;
-    MPM.addPass(PrepareForOptPass(Annotations));
+    DebugInfoMapTy DebugInfo;
+    MPM.addPass(PrepareForOptPass(Annotations, DebugInfo));
 
     {
         FunctionPassManager FPM;
