@@ -192,7 +192,8 @@ int main(int argc, char **argv) {
         MPM.addPass(createModuleToFunctionPassAdaptor(std::move(FPM)));
     }
 
-    MPM.addPass(PrepareForOptPass());
+    DebugInfoMapTy DebugInfo;
+    MPM.addPass(PrepareForOptPass(DebugInfo));
 
     {
         FunctionPassManager FPM;
