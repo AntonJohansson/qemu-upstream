@@ -300,5 +300,31 @@ PreservedAnalyses PrepareForOptPass::run(Module &M,
         }
     }
 
+    for (Function &F : M) {
+        StringSet EncounteredNames;
+        for (auto &BB : F) {
+            for (Instruction &I : BB) {
+                if (I.isDebugOrPseudoInst()) {
+                    if (const auto *Dbg = dyn_cast<DbgValueInst>(&I)) {
+                        StringRef BaseType{};
+                        StringRef VarName{};
+                        if (auto *Derived = dyn_cast<DIDerivedType>(
+                                Dbg->getVariable()->getType())) {
+                            BaseType = Derived->getBaseType()->getName();
+                        }
+                        VarName = Dbg->getVariable()->getName();
+                        if (ResultDebugInfo.find(Dbg->getValue(0)) ==
+                                ResultDebugInfo.end() and
+                            !EncounteredNames.contains(VarName.data())) {
+                            ResultDebugInfo[Dbg->getValue(0)] = {VarName,
+                                                                 BaseType};
+                            EncounteredNames.insert(VarName.data());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     return PreservedAnalyses::none();
 }

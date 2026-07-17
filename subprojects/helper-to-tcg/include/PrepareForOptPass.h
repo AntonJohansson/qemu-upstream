@@ -1,5 +1,5 @@
 //
-//  Copyright(c) 2024 rev.ng Labs Srl. All Rights Reserved.
+//  Copyright(c) 2026 rev.ng Labs Srl. All Rights Reserved.
 //
 //  This program is free software; you can redistribute it and/or modify
 //  it under the terms of the GNU General Public License as published by
@@ -18,6 +18,7 @@
 #pragma once
 
 #include "FunctionAnnotation.h"
+#include "DebugInfo.h"
 #include <llvm/IR/PassManager.h>
 
 //
@@ -29,11 +30,14 @@
 
 class PrepareForOptPass : public llvm::PassInfoMixin<PrepareForOptPass> {
     AnnotationMapTy &ResultAnnotations;
+    DebugInfoMapTy &ResultDebugInfo;
     bool TranslateAllHelpers;
 public:
     PrepareForOptPass(AnnotationMapTy &ResultAnnotations,
+                      DebugInfoMapTy &ResultDebugInfo,
                       bool TranslateAllHelpers)
         : ResultAnnotations(ResultAnnotations),
+          ResultDebugInfo(ResultDebugInfo),
           TranslateAllHelpers(TranslateAllHelpers)
     {
     }
