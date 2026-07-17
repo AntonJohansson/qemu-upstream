@@ -18,6 +18,7 @@
 #include "HelperName.hpp"
 #include "LlvmCompat.hpp"
 #include "MapAnnotationAnalysis.hpp"
+#include "MapDebugInfoAnalysis.hpp"
 #include "PrepareForOptPass.hpp"
 
 #include <llvm/Analysis/AliasAnalysis.h>
@@ -163,6 +164,7 @@ int main(int argc, char **argv) {
     });
 
     MAM.registerPass([] { return MapAnnotationAnalysis(); });
+    MAM.registerPass([] { return MapDebugInfoAnalysis(); });
 
     // Register other default LLVM Analyses
     PB.registerFunctionAnalyses(FAM);
@@ -186,6 +188,9 @@ int main(int argc, char **argv) {
     }
 
     MPM.addPass(PrepareForOptPass());
+    // Capture names after SROA and culling, before optimization can discard
+    // debug info. The result follows value replacements through the pipeline.
+    MPM.addPass(RequireAnalysisPass<MapDebugInfoAnalysis, Module>());
 
     return 0;
 }
