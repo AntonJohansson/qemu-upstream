@@ -18,6 +18,7 @@
 #pragma once
 
 #include <llvm/ADT/StringRef.h>
+#include <llvm/Support/raw_ostream.h>
 
 #include <assert.h>
 #include <stdint.h>
@@ -26,8 +27,6 @@
 enum TcgVKind : uint8_t {
     IrInvalid,
     IrValue,
-    IrConst,
-    IrEnv,
     IrImmediate,
     IrPtr,
     IrPtrToOffset,
@@ -50,12 +49,8 @@ struct TcgV {
     bool HasName = false;
 
     inline static uint16_t IdCounter = 0;
-    static void resetId() {
-        IdCounter = 0;
-    }
-    static uint16_t getId() {
-        return IdCounter++;
-    }
+    static void resetId() { IdCounter = 0; }
+    static uint16_t getId() { return IdCounter++; }
 
     static TcgV makeVector(uint32_t VectorWidthBits, uint32_t ElementWidthBits,
                            uint32_t ElementCount) {
@@ -113,10 +108,49 @@ struct TcgV {
 
     bool operator==(const TcgV &Other) const { return Other.Id == Id; }
     bool operator!=(const TcgV &Other) const { return !operator==(Other); }
+
+    inline void dump(llvm::raw_ostream &Out) const {
+        Out << "TcgV " << Id;
+        if (!Name.empty()) {
+            Out << " (" << Name << ")";
+        }
+        Out << ":\n";
+        Out << "  Kind: ";
+        switch (Kind) {
+        case IrInvalid:
+            Out << "IrInvalid\n";
+            break;
+        case IrValue:
+            Out << "IrValue\n";
+            break;
+        case IrImmediate:
+            Out << "IrImmediate\n";
+            break;
+        case IrPtr:
+            Out << "IrPtr\n";
+            break;
+        case IrPtrToOffset:
+            Out << "IrPtrToOffset\n";
+            break;
+        case IrLabel:
+            Out << "IrLabel\n";
+            break;
+        }
+        Out << "  TcgSize: " << TcgSize << "\n";
+        Out << "  LlvmSize: " << (int)LlvmSize << "\n";
+        Out << "  VectorElementCount: " << (int)VectorElementCount << "\n";
+        Out << "  ConstantExpression: " << ConstantExpression << "\n";
+    }
 };
 
 inline uint64_t llvmToTcgSize(uint64_t LlvmSize) {
-    return (LlvmSize <= 32) ? 32 : 64;
+    if (LlvmSize <= 32) {
+        return 32;
+    } else if (LlvmSize <= 64) {
+        return 64;
+    } else {
+        return 128;
+    }
 }
 
 inline uint32_t vectorSizeInBytes(const TcgV &Vec) {
