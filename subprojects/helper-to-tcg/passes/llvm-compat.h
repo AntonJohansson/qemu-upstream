@@ -111,7 +111,7 @@ llvm::TargetMachine *getTargetMachine(llvm::Triple &TheTriple);
 //
 using llvm::UnifyFunctionExitNodesPass;
 
-inline uint32_t getVectorElementCount(llvm::VectorType *VecTy) {
+inline uint32_t getVectorElementCount(const llvm::VectorType *VecTy) {
     auto ElementCount = VecTy->getElementCount();
     return ElementCount.getFixedValue();
 }
