@@ -17,8 +17,8 @@
 
 #pragma once
 
-#include "FunctionAnnotation.h"
 #include "DebugInfo.h"
+#include "FunctionAnnotation.h"
 #include "TcgGlobalMap.h"
 #include <llvm/IR/PassManager.h>
 
@@ -43,18 +43,14 @@ class TcgGenPass : public llvm::PassInfoMixin<TcgGenPass> {
     const DebugInfoMapTy &DebugInfo;
     const TcgGlobalMap &TcgGlobals;
 
-public:
+  public:
     TcgGenPass(llvm::raw_ostream &OutSource, llvm::raw_ostream &OutHeader,
                llvm::raw_ostream &OutEnabled, llvm::raw_ostream &OutLog,
-               llvm::StringRef HeaderPath,
-               const AnnotationMapTy &Annotations,
-               const DebugInfoMapTy &DebugInfo,
-               const TcgGlobalMap &TcgGlobals)
+               llvm::StringRef HeaderPath, const AnnotationMapTy &Annotations,
+               const DebugInfoMapTy &DebugInfo, const TcgGlobalMap &TcgGlobals)
         : OutSource(OutSource), OutHeader(OutHeader), OutEnabled(OutEnabled),
           OutLog(OutLog), HeaderPath(HeaderPath), Annotations(Annotations),
-          DebugInfo(DebugInfo), TcgGlobals(TcgGlobals)
-    {
-    }
+          DebugInfo(DebugInfo), TcgGlobals(TcgGlobals) {}
 
     llvm::PreservedAnalyses run(llvm::Module &M,
                                 llvm::ModuleAnalysisManager &MAM);
