@@ -729,11 +729,12 @@ static void convertImmediateSelectAccessGlobal(EraseInstVec &InstToErase,
 
     IRBuilder<> Builder(Select);
     Function *AccessGlobalFn = Call->getCalledFunction();
-    Value *Offset = Call->getArgOperand(0);
+    Value *TypeIndex = Call->getArgOperand(0);
+    Value *Offset = Call->getArgOperand(1);
     Value *Arg1Zext = Builder.CreateZExt(Arg1, Zext->getType());
     Value *Arg2Zext = Builder.CreateZExt(Arg2, Zext->getType());
-    CallInst *Access1 = Builder.CreateCall(AccessGlobalFn, {Offset, Arg1Zext});
-    CallInst *Access2 = Builder.CreateCall(AccessGlobalFn, {Offset, Arg2Zext});
+    CallInst *Access1 = Builder.CreateCall(AccessGlobalFn, {TypeIndex, Offset, Arg1Zext});
+    CallInst *Access2 = Builder.CreateCall(AccessGlobalFn, {TypeIndex, Offset, Arg2Zext});
     LoadInst *Load1 = Builder.CreateLoad(Load->getType(), Access1);
     LoadInst *Load2 = Builder.CreateLoad(Load->getType(), Access2);
     Value *NewSelect = Builder.CreateSelect(Cond, Load1, Load2);
@@ -1057,10 +1058,6 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
             FunctionCallee Fn =
                 pseudoInstFunction(M, NewInst, Builder.getVoidTy(), ArgTys);
             Builder.CreateCall(Fn, Args);
-        } else {
-            dbgs() << "Unhandled vector + bitcast + store op. " << *ValueOp
-                   << "\n";
-            abort();
         }
     } else if (auto *Load = dyn_cast<LoadInst>(ValueOp)) {
         auto *VecTy = cast<VectorType>(Load->getType());
