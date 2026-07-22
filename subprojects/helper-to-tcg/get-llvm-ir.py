@@ -102,7 +102,7 @@ def generate_llvm_ir(
     command += [
         "-S",
         "-emit-llvm",
-        "-DHELPER_TO_TCG",
+        "-DHELPER_TO_TCG_IR_GEN",
         "-O0",
         "-g",
         "-Xclang",
