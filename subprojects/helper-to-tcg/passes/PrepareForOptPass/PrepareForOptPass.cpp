@@ -19,6 +19,7 @@
 #include "Error.h"
 #include "FunctionAnnotation.h"
 #include "llvm-compat.h"
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/StringRef.h>
 #include <llvm/ADT/StringSet.h>
 #include <llvm/Demangle/Demangle.h>
@@ -29,6 +30,10 @@
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Transforms/Utils/Local.h>
+
+#if LLVM_VERSION_MAJOR >= 19
+#include <llvm/IR/DebugProgramInstruction.h>
+#endif
 
 #include <queue>
 #include <set>
@@ -222,10 +227,10 @@ static bool shouldRemoveFunction(const Module &M, const Function &F,
 
 static void cullUnusedFunctions(Module &M, AnnotationMapTy &Annotations,
                                 bool TranslateAllHelpers) {
-    SmallVector<Function *, 16> FunctionsToRemove;
+    SmallPtrSet<Function *, 16> FunctionsToRemove;
     for (auto &F : M) {
         if (shouldRemoveFunction(M, F, Annotations, TranslateAllHelpers)) {
-            FunctionsToRemove.push_back(&F);
+            FunctionsToRemove.insert(&F);
         }
     }
 
@@ -304,6 +309,26 @@ PreservedAnalyses PrepareForOptPass::run(Module &M,
         StringSet EncounteredNames;
         for (auto &BB : F) {
             for (Instruction &I : BB) {
+#if LLVM_VERSION_MAJOR >= 19
+                for (DbgVariableRecord &DVR : filterDbgVars(I.getDbgRecordRange())) {
+                    if (!DVR.isDbgValue()) {
+                        continue;
+                    }
+                    StringRef BaseType{};
+                    StringRef VarName{};
+                    if (auto *Derived = dyn_cast<DIDerivedType>(
+                            DVR.getVariable()->getType())) {
+                        BaseType = Derived->getBaseType()->getName();
+                    }
+                    VarName = DVR.getVariable()->getName();
+                    if (ResultDebugInfo.find(DVR.getValue(0)) ==
+                            ResultDebugInfo.end() and
+                        !EncounteredNames.contains(VarName.data())) {
+                        ResultDebugInfo[DVR.getValue(0)] = {VarName, BaseType};
+                        EncounteredNames.insert(VarName.data());
+                    }
+                }
+#else
                 if (I.isDebugOrPseudoInst()) {
                     if (const auto *Dbg = dyn_cast<DbgValueInst>(&I)) {
                         StringRef BaseType{};
@@ -322,6 +347,7 @@ PreservedAnalyses PrepareForOptPass::run(Module &M,
                         }
                     }
                 }
+#endif
             }
         }
     }
