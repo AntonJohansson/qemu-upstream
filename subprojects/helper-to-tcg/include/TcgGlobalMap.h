@@ -17,15 +17,16 @@
 //  along with this program; if not, see <http://www.gnu.org/licenses/>.
 //
 
-#include <llvm/ADT/StringRef.h>
 #include <llvm/ADT/DenseMap.h>
+#include <llvm/ADT/SmallVector.h>
+#include <llvm/ADT/StringRef.h>
 #include <stdint.h>
 
 struct TcgGlobal {
-  llvm::StringRef Code;
-  uint64_t Size;
-  uint64_t NumElements;
-  uint64_t Stride;
+    llvm::StringRef Code;
+    uint64_t Size;
+    uint64_t NumElements;
+    uint64_t Stride;
 };
 
-using TcgGlobalMap = llvm::DenseMap<uint32_t, TcgGlobal>;
+using TcgGlobalMap = llvm::SmallVector<llvm::DenseMap<uint32_t, TcgGlobal>, 1>;

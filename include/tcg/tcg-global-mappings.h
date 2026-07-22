@@ -25,6 +25,7 @@
  *                  TCGvs.  Parseable by LLVM-based tools.
  * @tcg_var_name: String name of the TCGv to use as destination of the mapping.
  * @tcg_var_base_address: Address of the above TCGv.
+ * @cpu_type_name: String name of the base type being mapped, e.g. "CPUArchState".
  * @cpu_var_names: Array of printable names of TCGvs, used when calling
  *                 tcg_global_mem_new from init_cpu_tcg_mappings.  Contains
  *                 @number_of_elements strings.
@@ -40,6 +41,7 @@ typedef struct cpu_tcg_mapping {
     const char *tcg_var_name;
     void *tcg_var_base_address;
 
+    const char *cpu_type_name;
     const char *const *cpu_var_names;
     size_t cpu_var_base_offset;
     size_t cpu_var_size;
@@ -59,11 +61,13 @@ typedef struct cpu_tcg_mapping {
  */
 
 /* Map between single CPU register and to TCG global */
-#define CPU_TCG_MAP(struct_type, tcg_var, cpu_var, name_str)                   \
+#define CPU_TCG_MAP(struct_type, tcg_var, cpu_var)                             \
     (cpu_tcg_mapping)                                                          \
     {                                                                          \
-        .tcg_var_name = stringify(tcg_var), .tcg_var_base_address = &tcg_var,  \
-        .cpu_var_names = (const char *[]){name_str},                           \
+        .tcg_var_name = stringify(tcg_var),                                    \
+        .tcg_var_base_address = &tcg_var,                                      \
+        .cpu_type_name = stringify(struct_type),                               \
+        .cpu_var_names = (const char *[]){stringify(cpu_var)},                 \
         .cpu_var_base_offset = offsetof(struct_type, cpu_var),                 \
         .cpu_var_size = STRUCT_SIZEOF_FIELD(struct_type, cpu_var),             \
         .cpu_var_stride = 0, .number_of_elements = 1,                          \
@@ -73,7 +77,9 @@ typedef struct cpu_tcg_mapping {
 #define CPU_TCG_MAP_ARRAY(struct_type, tcg_var, cpu_var, names)                \
     (cpu_tcg_mapping)                                                          \
     {                                                                          \
-        .tcg_var_name = #tcg_var, .tcg_var_base_address = tcg_var,             \
+        .tcg_var_name = stringify(tcg_var),                                    \
+        .tcg_var_base_address = tcg_var,                                       \
+        .cpu_type_name = stringify(struct_type),                               \
         .cpu_var_names = names,                                                \
         .cpu_var_base_offset = offsetof(struct_type, cpu_var),                 \
         .cpu_var_size = STRUCT_SIZEOF_FIELD(struct_type, cpu_var[0]),          \
@@ -95,7 +101,9 @@ typedef struct cpu_tcg_mapping {
                                      cpu_var, names)                           \
     (cpu_tcg_mapping)                                                          \
     {                                                                          \
-        .tcg_var_name = #tcg_var, .tcg_var_base_address = tcg_var,             \
+        .tcg_var_name = stringify(tcg_var),                                    \
+        .tcg_var_base_address = tcg_var,                                       \
+        .cpu_type_name = stringify(struct_type),                               \
         .cpu_var_names = names,                                                \
         .cpu_var_base_offset = offsetof(struct_type, cpu_struct[0].cpu_var),   \
         .cpu_var_size =                                                        \
