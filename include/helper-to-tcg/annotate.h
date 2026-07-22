@@ -18,8 +18,8 @@
 #ifndef ANNOTATE_H
 #define ANNOTATE_H
 
-/* HELPER_TO_TCG can be defined when generating LLVM IR. */
-#ifdef HELPER_TO_TCG
+/* HELPER_TO_TCG_IR_GEN is defined when generating LLVM IR. */
+#ifdef HELPER_TO_TCG_IR_GEN
 #define LLVM_ANNOTATE(str) __attribute__((annotate (str)))
 #else
 #define LLVM_ANNOTATE(str) /* str */
