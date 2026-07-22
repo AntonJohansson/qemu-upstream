@@ -16,10 +16,10 @@
 //
 
 #include "CmdLineOptions.h"
-#include "llvm-compat.h"
 #include "PrepareForOptPass.h"
 #include "PrepareForTcgPass.h"
 #include "backend/TcgGenPass.h"
+#include "llvm-compat.h"
 
 #if LLVM_VERSION_MAJOR == 15
 #include <llvm/ADT/Triple.h>
@@ -87,7 +87,8 @@ cl::opt<std::string> UserPCRelBranchFallthroughFunc(
     "user-pcrel-branch-fallthrough-func",
     cl::desc("Specify a function name in QEMU which represents a "
              "PC-relative fallthrough operation.  Will be emitted when the"
-             " function supplied with -user-pcrel-branch-func" " is called"
+             " function supplied with -user-pcrel-branch-func"
+             " is called"
              " from inside a conditional block, but that condition isn't taken."
              " and we instead need to fallthrough to the next instruction."),
     cl::init(""), cl::cat(Cat));
@@ -118,7 +119,8 @@ cl::opt<uint32_t> MaxVectorTempBytes(
 
 cl::opt<uint32_t> MaxVectorInstructions(
     "max-vector-instructions",
-    cl::desc("Maximum number of vector instructions an emitted function may have"),
+    cl::desc(
+        "Maximum number of vector instructions an emitted function may have"),
     cl::init(0), cl::cat(Cat));
 
 // Options for TcgGenPass
@@ -145,25 +147,25 @@ cl::opt<bool>
                               cl::desc("Abort translation on first failure"),
                               cl::init(false), cl::cat(Cat));
 
-cl::opt<bool>
-    StaticOutput("static-output",
-                cl::desc("Statically define output functions"),
-                cl::init(false), cl::cat(Cat));
+cl::opt<bool> StaticOutput("static-output",
+                           cl::desc("Statically define output functions"),
+                           cl::init(false), cl::cat(Cat));
 
-cl::opt<bool>
-    OutputDispatcher("output-dispatcher",
-                cl::desc("Outputs a dispatcher mapping helper calls to generated code"),
-                cl::init(false), cl::cat(Cat));
+cl::opt<bool> OutputDispatcher(
+    "output-dispatcher",
+    cl::desc("Outputs a dispatcher mapping helper calls to generated code"),
+    cl::init(false), cl::cat(Cat));
 
 cl::opt<bool>
     AllowDeclCall("allow-decl-call",
-                cl::desc("Forward calls to declared functions to output"),
-                cl::init(false), cl::cat(Cat));
+                  cl::desc("Forward calls to declared functions to output"),
+                  cl::init(false), cl::cat(Cat));
 
-cl::opt<bool>
-    ForwardContext("forward-context",
-                cl::desc("Pass a DisasContext struct to all translated functions and calls"),
-                cl::init(false), cl::cat(Cat));
+cl::opt<bool> ForwardContext(
+    "forward-context",
+    cl::desc(
+        "Pass a DisasContext struct to all translated functions and calls"),
+    cl::init(false), cl::cat(Cat));
 
 // Define a TargetTransformInfo (TTI) subclass, this allows for overriding
 // common per-llvm-target information expected by other LLVM passes, such
@@ -276,8 +278,7 @@ int main(int argc, char **argv) {
 
     AnnotationMapTy Annotations;
     DebugInfoMapTy DebugInfo;
-    MPM.addPass(PrepareForOptPass(Annotations, DebugInfo,
-                                  TranslateAllHelpers));
+    MPM.addPass(PrepareForOptPass(Annotations, DebugInfo, TranslateAllHelpers));
 
     {
         FunctionPassManager FPM;
@@ -325,9 +326,8 @@ int main(int argc, char **argv) {
     assert(!EC);
 
     MPM.addPass(TcgGenPass(OutSource.os(), OutHeader.os(), OutEnabled.os(),
-                           OutLog.os(), OutputHeaderFile,
-                           Annotations, DebugInfo,
-                           TcgGlobals));
+                           OutLog.os(), OutputHeaderFile, Annotations,
+                           DebugInfo, TcgGlobals));
 
     MPM.run(*M.get(), MAM);
 
