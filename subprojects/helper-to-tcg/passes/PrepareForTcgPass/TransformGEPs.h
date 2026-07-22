@@ -19,6 +19,7 @@
 
 #include "TcgGlobalMap.h"
 #include "DebugInfo.h"
+#include <llvm/ADT/StringMap.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Module.h>
 
@@ -36,4 +37,5 @@
 
 void transformGEPs(llvm::Module &M, llvm::Function &F,
                    const TcgGlobalMap &TcgGlobals,
+                   const llvm::StringMap<size_t> &TypeIndexMap,
                    const DebugInfoMapTy &DebugInfo);

@@ -16,8 +16,10 @@
 //
 
 #include "TransformGEPs.h"
-#include "llvm-compat.h"
 #include "DebugInfo.h"
+#include "llvm-compat.h"
+#include "llvm/IR/Constants.h"
+#include "llvm/Support/Debug.h"
 #include <Error.h>
 #include <PseudoInst.h>
 
@@ -31,6 +33,9 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Operator.h>
 #include <llvm/IR/Value.h>
+#include <llvm/Support/Debug.h>
+
+#define DEBUG_TYPE "transform-geps"
 
 using namespace llvm;
 
@@ -77,6 +82,14 @@ struct GepIndex {
 
 using GepIndices = SmallVector<GepIndex, 2>;
 
+struct GlobalAccessInfo {
+    uint64_t Offset;
+    StringRef BaseTypeName;
+    Value *LastArrayIndex;
+};
+
+using GlobalAccessMap = DenseMap<Value *, GlobalAccessInfo>;
+
 static Expected<GepIndices> collectIndices(const DataLayout &DL,
                                            GEPOperator *Gep) {
     Type *PtrOpTy = Gep->getPointerOperandType();
@@ -98,7 +111,6 @@ static Expected<GepIndices> collectIndices(const DataLayout &DL,
         ++Begin;
     }
 
-    // NOTE: LLVM <= 11 doesn't have Gep->indices()
     for (auto &Arg : make_range(Begin, Gep->idx_end())) {
         switch (CurrentTy->getTypeID()) {
         case Type::ArrayTyID: {
@@ -166,84 +178,126 @@ static void replaceGEPWithPointerMath(Module &M, Instruction *ParentInst,
 
 // Takes indices associated with a getelementpointer instruction and expands
 // it into pointer math.
-static void replaceGEPWithGlobalAccess(Module &M, Instruction *ParentInst,
-                                       GEPOperator *Gep, uint64_t BaseOffset,
-                                       Value *ArrayIndex) {
+static Value *replaceGEPWithGlobalAccess(Module &M, Instruction *ParentInst,
+                                         GEPOperator *Gep, size_t TypeIndex,
+                                         uint64_t BaseOffset,
+                                         Value *ArrayIndex) {
+    CallInst *Call;
     IRBuilder<> Builder(ParentInst);
     Type *IndexTy = Type::getIntNTy(M.getContext(), 64);
     auto *ConstBaseOffset = ConstantInt::get(IndexTy, BaseOffset);
+    auto *ConstTypeIndex = ConstantInt::get(IndexTy, TypeIndex);
     if (ArrayIndex) {
         Type *ArrayAccessTy = ArrayIndex->getType();
-        FunctionCallee Fn = pseudoInstFunction(
-            M, AccessGlobalArray, Gep->getType(), {IndexTy, ArrayAccessTy});
-        CallInst *Call = Builder.CreateCall(Fn, {ConstBaseOffset, ArrayIndex});
+        FunctionCallee Fn =
+            pseudoInstFunction(M, AccessGlobalArray, Gep->getType(),
+                               {IndexTy, IndexTy, ArrayAccessTy});
+        Call = Builder.CreateCall(
+            Fn, {ConstTypeIndex, ConstBaseOffset, ArrayIndex});
         Gep->replaceAllUsesWith(Call);
     } else {
-        FunctionCallee Fn =
-            pseudoInstFunction(M, AccessGlobalValue, Gep->getType(), {IndexTy});
-        CallInst *Call = Builder.CreateCall(Fn, {ConstBaseOffset});
+        FunctionCallee Fn = pseudoInstFunction(
+            M, AccessGlobalValue, Gep->getType(), {IndexTy, IndexTy});
+        Call = Builder.CreateCall(Fn, {ConstTypeIndex, ConstBaseOffset});
         Gep->replaceAllUsesWith(Call);
     }
+    return cast<Value>(Call);
 }
 
 static bool transformGEP(Module &M, const TcgGlobalMap &TcgGlobals,
-                         DenseMap<GEPOperator *, uint64_t> &GlobalAccessOffsets,
+                         GlobalAccessMap &GAMap,
+                         const StringMap<size_t> &TypeIndexMap,
                          const DebugInfoMapTy &DebugInfo,
                          const GepIndices &Indices, Instruction *ParentInst,
                          GEPOperator *Gep) {
-    uint64_t BaseOffset = 0;
+    GlobalAccessInfo Info{};
     uint32_t NumArrayAccesses = 0;
-    Value *LastArrayAccess = nullptr;
     for (const GepIndex &Index : Indices) {
         if (Index.IsArrayAccess) {
-            LastArrayAccess = Index.V;
+            Info.LastArrayIndex = Index.V;
             ++NumArrayAccesses;
         } else if (auto *Const = dyn_cast<ConstantInt>(Index.V)) {
-            BaseOffset += Const->getZExtValue() * Index.Size;
+            Info.Offset += Const->getZExtValue() * Index.Size;
         }
     }
-
-    // TODO(anjo): Instead allow multiple mappings and attach typename?
-    Type *OpTy = Gep->getSourceElementType();
-    auto It = DebugInfo.find(Gep->getPointerOperand());
-    bool PtrIsDbgEnv = It != DebugInfo.end() and It->second.BaseTypeName == "CPUHexagonState";
-    bool PtrIsEnv = PtrIsDbgEnv or (
-        OpTy->isStructTy() and OpTy->getStructName() == "struct.CPUArchState");
-
-    errs() << "For " << *Gep << "\n";
-    errs() << "  is env: " << PtrIsEnv << "\n";
 
     Value *PtrOp = Gep->getPointerOperand();
     bool IsGlobalAccess = isa<Argument>(PtrOp);
-    if (auto *Gep = dyn_cast<GEPOperator>(PtrOp)) {
-        auto It = GlobalAccessOffsets.find(Gep);
-        if (It != GlobalAccessOffsets.end()) {
-            BaseOffset += It->getSecond();
+    if (auto It = GAMap.find(PtrOp); It != GAMap.end()) {
+        Info.Offset += It->second.Offset;
+        Info.BaseTypeName = It->second.BaseTypeName;
+        assert(!Info.LastArrayIndex or !It->second.LastArrayIndex);
+        if (It->second.LastArrayIndex) {
+            Info.LastArrayIndex = It->second.LastArrayIndex;
         }
         IsGlobalAccess = true;
+    } else if (auto It = DebugInfo.find(PtrOp); It != DebugInfo.end()) {
+        Info.BaseTypeName = It->second.BaseTypeName;
     }
 
-    errs() << "  is global access: " << IsGlobalAccess << "\n";
+    bool PtrHasMapping =
+        !Info.BaseTypeName.empty() and TypeIndexMap.count(Info.BaseTypeName);
 
-    if (IsGlobalAccess and PtrIsEnv) {
-        auto It = TcgGlobals.find(BaseOffset);
-        if (It != TcgGlobals.end()) {
-            // Only handle a single levels of array accesses for GEPs into
-            // env.
-            // TODO: Return a llvm::error for better error reporting
-            if (NumArrayAccesses > 1) {
-                return false;
+    LLVM_DEBUG({
+        dbgs() << "For " << *Gep << "\n";
+        dbgs() << "  has mapping: " << PtrHasMapping << "\n";
+        dbgs() << "  is global access: " << IsGlobalAccess << "\n";
+    });
+
+    if (IsGlobalAccess and PtrHasMapping and NumArrayAccesses <= 1) {
+
+        if (!isa<ConstantExpr>(Gep)) {
+            bool HasOnlyGEPUsers = true;
+            for (auto *U : cast<Instruction>(Gep)->users()) {
+                if (!isa<GEPOperator>(U)) {
+                    HasOnlyGEPUsers = false;
+                    break;
+                }
             }
-            replaceGEPWithGlobalAccess(M, ParentInst, Gep, BaseOffset,
-                                       LastArrayAccess);
-            GlobalAccessOffsets[Gep] = BaseOffset;
-            errs() << "  replacing with global access\n";
-            return !isa<ConstantExpr>(Gep);
+            if (HasOnlyGEPUsers) {
+                GAMap[cast<Value>(Gep)] = Info;
+                return true;
+            }
+        }
+
+        const size_t Index = TypeIndexMap.lookup(Info.BaseTypeName);
+
+        // Array accesses, particularly those to an array at the beginning of a
+        // mapped structs, e.g. `uint32_t v = env->gpr[40]`, might appear either as
+        //
+        //   getelementptr struct.CPUArchState, ptr %0, i64 0, i64 40,
+        //
+        // or
+        //
+        //   getelementptr i8, ptr %0, i64 160.
+        //
+        // The former and simpler one being more common in older LLVM versions.
+        // For the latter we need to manually compute the array index.
+        for (auto &P : TcgGlobals[Index]) {
+            const TcgGlobal Global = P.second;
+            if ((Global.NumElements == 1 and Info.Offset == P.first) or
+                (Info.Offset >= P.first and
+                 Info.Offset < P.first + Global.NumElements * Global.Stride)) {
+                Value *ArrayIndexV = Info.LastArrayIndex;
+                if (Global.NumElements > 1 and !Info.LastArrayIndex) {
+                    assert(Global.Stride > 0);
+                    uint64_t ArrayIndex =
+                        (Info.Offset - P.first) / Global.Stride;
+                    Info.Offset = P.first;
+                    ArrayIndexV = ConstantInt::get(
+                        Type::getInt64Ty(M.getContext()), ArrayIndex);
+                }
+
+                LLVM_DEBUG(dbgs() << "  replacing with global access\n");
+                Value *Access = replaceGEPWithGlobalAccess(
+                    M, ParentInst, Gep, Index, Info.Offset, ArrayIndexV);
+                GAMap[Access] = Info;
+                return !isa<ConstantExpr>(Gep);
+            }
         }
     }
 
-    errs() << "  replacing with pointer math\n";
-
+    LLVM_DEBUG(dbgs() << "  replacing with pointer math\n");
     replaceGEPWithPointerMath(M, ParentInst, Gep, Indices);
     return !isa<ConstantExpr>(Gep);
 }
@@ -274,12 +328,13 @@ static GEPOperator *getGEPOperator(Instruction *I) {
     return nullptr;
 }
 
-void transformGEPs(Module &M, Function &F, const TcgGlobalMap &TcgGlobals, const DebugInfoMapTy &DebugInfo) {
+void transformGEPs(Module &M, Function &F, const TcgGlobalMap &TcgGlobals,
+                   const StringMap<size_t> &TypeIndexMap,
+                   const DebugInfoMapTy &DebugInfo) {
     SmallSet<Instruction *, 8> InstToErase;
-    DenseMap<GEPOperator *, uint64_t> GlobalAccessOffsets;
+    GlobalAccessMap GAMap;
 
-    errs() << "Transforming GEPs for:" << F.getName() << "\n";
-    errs() << F << "\n";
+    LLVM_DEBUG(dbgs() << "Transforming GEPs for:" << F.getName() << "\n");
 
     for (auto &I : instructions(F)) {
         GEPOperator *GEP = getGEPOperator(&I);
@@ -294,7 +349,7 @@ void transformGEPs(Module &M, Function &F, const TcgGlobalMap &TcgGlobals, const
             abort();
         }
 
-        bool ShouldErase = transformGEP(M, TcgGlobals, GlobalAccessOffsets,
+        bool ShouldErase = transformGEP(M, TcgGlobals, GAMap, TypeIndexMap,
                                         DebugInfo, Indices.get(), &I, GEP);
         if (ShouldErase) {
             InstToErase.insert(&I);
