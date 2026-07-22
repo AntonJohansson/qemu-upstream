@@ -318,7 +318,7 @@ if helper_to_tcg_enabled
     ll = custom_target('to-ll',
         input: helper_to_tcg_input_files,
         output:'helper-to-tcg-input.ll',
-        depends: [helper_funcs_generated, helper_protos_generated],
+        depends: [helper_funcs_generated, helper_protos_generated, libqemuutil],
         command: helper_to_tcg_get_llvm_ir_cmd + ['-o', '@OUTPUT@', '@INPUT@', '--target-path', 'target/hexagon']
     )
 
