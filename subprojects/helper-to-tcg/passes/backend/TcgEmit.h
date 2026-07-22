@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include "CmdLineOptions.h"
 #include "TcgType.h"
 
 #include <llvm/ADT/StringRef.h>
@@ -34,12 +35,13 @@ using llvm::raw_ostream;
 using llvm::SmallVector;
 using llvm::StringRef;
 using llvm::Twine;
+using llvm::Type;
 using llvm::Value;
 
 class CEmitter;
 
 inline std::string getName(const TcgV &V) {
-    if (V.HasName or V.ConstantExpression or V.Kind == IrConst) {
+    if (V.HasName or V.ConstantExpression) {
         return V.Name;
     } else {
         switch (V.Kind) {
@@ -48,8 +50,8 @@ inline std::string getName(const TcgV &V) {
                                      : Twine("i").concat(Twine(V.Id)).str();
         case IrValue:
             return Twine("tmp").concat(Twine(V.Id)).str();
-        case IrEnv:
-            return "env";
+        // case IrEnv:
+        //     return "env";
         case IrPtr:
             return Twine("ptr").concat(Twine(V.Id)).str();
         case IrPtrToOffset:
@@ -79,12 +81,21 @@ class TcgEmitter {
   public:
     TcgEmitter(raw_ostream &Out, CEmitter &C) : Out(Out), C(C) {}
 
-    size_t allocatedVectorMemory() const {
+    inline size_t allocatedVectorMemory() const {
         return AllocatedVectorMemory;
     }
-
-    size_t numVectorInstructions() const {
+    inline size_t numVectorInstructions() const {
         return NumVectorInstructions;
+    }
+
+    const TcgV getGlobalEnv() {
+        return TcgV::makeConstantExpression("tcg_env", GuestPtrSize,
+                                            GuestPtrSize, IrPtr);
+    }
+
+    const TcgV getDisasContext() {
+        return TcgV::makeConstantExpression("ctx", GuestPtrSize, GuestPtrSize,
+                                            IrPtr);
     }
 
     // String representation of types
@@ -101,7 +112,8 @@ class TcgEmitter {
                      .concat(getName(Value))
                      .concat(")")
                      .str();
-        M.Kind = IrConst;
+        M.Kind = IrValue;
+        M.HasName = true;
         return M;
     }
 
@@ -171,19 +183,20 @@ class TcgEmitter {
         emitCallTcg(Func, Beg, End);
     }
 
+    template <typename I>
+    void genCallCFunc(const StringRef Name, TcgV Ret, I Beg, I End) {
+        if (Ret.Kind != IrInvalid) {
+            Out << getName(Ret) << " = ";
+        }
+        emitCallTcg(Name, Beg, End);
+    }
+
     void genNewLabel();
     void genSetLabel(const TcgV &L);
 
     void defineNewTemp(const TcgV &Tcg);
 
     void genBr(const TcgV &L);
-
-    void genTempInit(const TcgV &Arg1, const StringRef Str);
-    void genTempInit(const TcgV &Arg1, uint64_t Value);
-    void genTempInit(const TcgV &Arg1, const TcgV &Arg2);
-    void genAssignConst(const TcgV &Arg1, const StringRef Str);
-    void genAssignConst(const TcgV &Arg1, uint64_t Value);
-    void genAssignConst(const TcgV &Arg1, const TcgV &Arg2);
 
     void genExtI32I64(const TcgV &Dst, const TcgV &Src);
     void genExtrlI64I32(const TcgV &Dst, const TcgV &Src);
@@ -194,7 +207,8 @@ class TcgEmitter {
     void genDeposit(const TcgV &Dst, const TcgV &Into, const TcgV &From,
                     const TcgV &Offset, const TcgV &Length);
 
-    void genTruncPtr(const TcgV &Dst, const TcgV &Src);
+    void genPtrToValue(const TcgV &Dst, const TcgV &Src);
+    void genValueToPtr(const TcgV &Dst, const TcgV &Src);
 
     void genConcat(const TcgV &Dst, const TcgV &Src1, const TcgV &Src2);
     void genMov(const TcgV &Dst, const TcgV &Src);
@@ -280,8 +294,67 @@ class CEmitter {
                 uint32_t TcgSize);
     TcgV binop(Instruction::BinaryOps Opcode, const TcgV &Src0,
                const TcgV &Src1);
-
-    void emitVectorMemVar();
 };
 
 void emitVectorPreamble(raw_ostream &Out);
+
+inline void emitHelperGen(raw_ostream &Out, StringRef Name, Type *ReturnTy,
+                          llvm::ArrayRef<Type *> ArgTys) {
+    Out << "extern TCGHelperInfo helper_info_" << Name << ";\n";
+    Out << "static inline void gen_helper_" << Name << "(";
+
+    auto emitType = [&](Type *Ty) {
+        switch (Ty->getTypeID()) {
+        case Type::IntegerTyID:
+            Out << "TCGv_i"
+                << llvmToTcgSize(
+                       llvm::cast<llvm::IntegerType>(Ty)->getBitWidth());
+            return true;
+        case Type::PointerTyID:
+            Out << "TCGv_ptr";
+            return true;
+        default:
+            return false;
+        };
+    };
+    bool HasRet = emitType(ReturnTy);
+    if (HasRet) {
+        Out << " ret";
+    }
+    for (int i = 0; i < ArgTys.size(); ++i) {
+        if (HasRet or i > 0) {
+            Out << ", ";
+        }
+        assert(emitType(ArgTys[i]));
+        Out << " a" << i;
+    }
+    Out << ")\n{\n";
+
+    Out << "tcg_gen_call" << ArgTys.size() << "(helper_info_" << Name << ".func"
+        << ", &helper_info_" << Name << ", ";
+
+    auto emitTemp = [&](Type *Ty, StringRef str) {
+        switch (Ty->getTypeID()) {
+        case Type::IntegerTyID: {
+            Out << "tcgv_i"
+                << llvmToTcgSize(
+                       llvm::cast<llvm::IntegerType>(Ty)->getBitWidth())
+                << "_temp(" << str << ")";
+        } break;
+        case Type::PointerTyID: {
+            Out << "tcgv_ptr_temp(" << str << ")";
+        } break;
+        default:
+            Out << "NULL";
+            break;
+        };
+    };
+
+    emitTemp(ReturnTy, "ret");
+    for (int i = 0; i < ArgTys.size(); ++i) {
+        Out << ", ";
+        emitTemp(ArgTys[i], Twine("a").concat(Twine(i)).str());
+    }
+    Out << ");\n";
+    Out << "}\n";
+}
