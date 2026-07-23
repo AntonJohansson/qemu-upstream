@@ -48,7 +48,10 @@ sources = [
     'passes/PrepareForTcgPass/TransformGEPs.cpp',
     'passes/PrepareForTcgPass/CanonicalizeIR.cpp',
     'passes/PrepareForTcgPass/IdentityMap.cpp',
-    'passes/backend/TcgTempAllocationPass.cpp',
+    'passes/backend/MapTemporaries.cpp',
+    'passes/backend/MapConstantExpressions.cpp',
+    'passes/backend/MapArguments.cpp',
+    'passes/backend/MapTcgOperations.cpp',
     'passes/backend/TcgEmit.cpp',
     'passes/backend/LinearizeBlocks.cpp',
     'passes/backend/TcgGenPass.cpp',
@@ -81,6 +84,6 @@ endif
 pipeline = executable('helper-to-tcg', sources,
                       include_directories: ['passes', './', 'include'] + [incdir],
                       link_args: [ldflags] + [libs] + [syslibs],
-                      cpp_args: cpp_args)
+                      cpp_args: cpp_args + ['-O0'])
 
 subdir('tests')
