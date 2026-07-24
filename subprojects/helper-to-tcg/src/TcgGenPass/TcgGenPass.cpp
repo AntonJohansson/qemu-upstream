@@ -150,6 +150,14 @@ translateFunction(Module &M, FunctionAnalysisManager &FAM, Function *F,
         if (auto Err = mapArguments(*F, Annotations, DebugInfo, TAD); Err) {
             return Err;
         }
+
+        // Make a forward pass over the IR, and propagate constant expressions
+        // forward, assigning them to values in `TempAllocationData`.
+        if (auto Err = propagateConstantExpressions(CE, *F, Blocks, Annotations,
+                                                    DebugInfo, TcgGlobals, TAD);
+            Err) {
+            return Err;
+        }
     }
 
     SmallVector<TcgV, 4> CArgs;
