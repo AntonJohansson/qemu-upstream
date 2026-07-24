@@ -190,10 +190,6 @@ static bool shouldRemoveFunction(const Module &M, const Function &F,
         return true;
     }
 
-    auto hasCorrectAnnotation = [](const Annotation &Ann) {
-        return Ann.Kind == AnnotationKind::HelperToTcg;
-    };
-
     std::queue<const Function *> Worklist;
     std::set<const Function *> Visited;
     Worklist.push(&F);
@@ -205,18 +201,16 @@ static bool shouldRemoveFunction(const Module &M, const Function &F,
         }
         Visited.insert(F);
 
-        // Check for llvm-to-tcg annotation
         if (TranslateAllHelpers and
             compat::isFunctionQemuHelper(F->getName())) {
+            // If --translate-all-helpers is provided and `F` starts with
+            // "helper_*", then don't skip it.
             return false;
-        } else {
-            auto It = AnnotationMap.find(F);
-            if (It != AnnotationMap.end()) {
-                const auto &AnnotationVec = It->second;
-                auto Res = find_if(AnnotationVec, hasCorrectAnnotation);
-                if (Res != AnnotationVec.end()) {
-                    return false;
-                }
+        } else if (auto It = AnnotationMap.find(F); It != AnnotationMap.end()) {
+            // Otherwise check "helper-to-tcg" annotation.
+            const Annotations &Ann = It->second;
+            if (Ann.isSet(FunctionAnnotation::HelperToTcg)) {
+                return false;
             }
         }
 
