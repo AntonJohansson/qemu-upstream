@@ -35,6 +35,8 @@
 #include <llvm/IR/DebugProgramInstruction.h>
 #endif
 
+#define DEBUG_TYPE "map-tcg-ops"
+
 #include <queue>
 #include <set>
 
