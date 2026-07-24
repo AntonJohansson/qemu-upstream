@@ -17,12 +17,11 @@
 
 #pragma once
 
-#include <llvm/IR/ValueMap.h>
 #include <llvm/ADT/StringRef.h>
+#include <llvm/IR/ValueMap.h>
 
-namespace llvm
-{
-    class Value;
+namespace llvm {
+class Value;
 }
 
 // StringRefs will refer do debug metadata fields which have the same
@@ -34,3 +33,14 @@ struct DebugInfo {
 };
 
 using DebugInfoMapTy = llvm::ValueMap<const llvm::Value *, DebugInfo>;
+
+// Helper to get the variable name from debug info associated with a particular
+// value, or default construct an empty name.
+inline llvm::StringRef getDebugVarName(const DebugInfoMapTy &DM,
+                                       const llvm::Value *V) {
+    auto It = DM.find(V);
+    if (It != DM.end()) {
+        return It->second.VarName;
+    }
+    return {};
+}

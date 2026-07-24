@@ -315,7 +315,8 @@ PreservedAnalyses PrepareForOptPass::run(Module &M,
         for (auto &BB : F) {
             for (Instruction &I : BB) {
 #if LLVM_VERSION_MAJOR >= 19
-                for (DbgVariableRecord &DVR : filterDbgVars(I.getDbgRecordRange())) {
+                for (DbgVariableRecord &DVR :
+                     filterDbgVars(I.getDbgRecordRange())) {
                     if (!DVR.isDbgValue()) {
                         continue;
                     }
