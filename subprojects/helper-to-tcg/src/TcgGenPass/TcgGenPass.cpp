@@ -145,6 +145,11 @@ translateFunction(Module &M, FunctionAnalysisManager &FAM, Function *F,
                 dbgs() << *BB << "\n";
             }
         });
+
+        // Map arguments to `TcgV`, store results in `TempAllocationData`.
+        if (auto Err = mapArguments(*F, Annotations, DebugInfo, TAD); Err) {
+            return Err;
+        }
     }
 
     SmallVector<TcgV, 4> CArgs;
