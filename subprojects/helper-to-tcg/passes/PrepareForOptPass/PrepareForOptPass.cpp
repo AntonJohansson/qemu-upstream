@@ -79,46 +79,49 @@ static void demangleFunctionNames(Module &M) {
     }
 }
 
-static Expected<Annotation> parseAnnotationStr(StringRef Str,
-                                               uint32_t num_function_args) {
-    Annotation Ann;
-
+static Error parseAnnotationStr(Annotations &Ann, StringRef Str,
+                                size_t NumArgs) {
     Str = Str.trim();
 
+    // Function annotations
     if (Str.consume_front("helper-to-tcg")) {
-        Ann.Kind = AnnotationKind::HelperToTcg;
-        // Early return, no additional info to parse from annotation string
-        return Ann;
-    } else if (Str.consume_front("immediate")) {
-        Ann.Kind = AnnotationKind::Immediate;
-    } else if (Str.consume_front("ptr-to-offset")) {
-        Ann.Kind = AnnotationKind::PtrToOffset;
+        Ann.set(FunctionAnnotation::HelperToTcg);
+        return Error::success();
     } else if (Str.consume_front("returns-immediate")) {
-        Ann.Kind = AnnotationKind::ReturnsImmediate;
-        // Early return, no additional info to parse from annotation string
-        return Ann;
+        Ann.set(FunctionAnnotation::ReturnsImmediate);
+        return Error::success();
+    }
+
+    // Argument annotations
+    ArgumentAnnotation AA;
+    if (Str.consume_front("immediate")) {
+        AA = ArgumentAnnotation::Immediate;
+    } else if (Str.consume_front("ptr-to-offset")) {
+        AA = ArgumentAnnotation::PtrToOffset;
     } else {
         return mkError("Unknown annotation");
     }
 
-    // Parse comma separated list of argument indices
-
+    // An argument annotation looks like
+    //
+    //  "immediate: 0, 1, 2",
+    //
+    // parse the comma separated list of argument indices.
     if (!Str.consume_front(":")) {
         return mkError("Expected \":\"");
     }
-
     Str = Str.ltrim(' ');
     do {
         Str = Str.ltrim(' ');
-        uint32_t i = 0;
-        Str.consumeInteger(10, i);
-        if (i >= num_function_args) {
+        size_t I = 0;
+        Str.consumeInteger(10, I);
+        if (I >= NumArgs) {
             return mkError("Annotation has out of bounds argument index");
         }
-        Ann.ArgIndices.push_back(i);
+        Ann.set(I, AA);
     } while (Str.consume_front(","));
 
-    return Ann;
+    return Error::success();
 }
 
 static void collectAnnotations(Module &M, AnnotationMapTy &ResultAnnotations) {
@@ -141,21 +144,27 @@ static void collectAnnotations(Module &M, AnnotationMapTy &ResultAnnotations) {
         auto *Struct = cast<ConstantStruct>(CAOp);
         assert(Struct->getNumOperands() >= 2);
 
-        Function *F = nullptr;
-        ConstantDataArray *AnnData = nullptr;
-        F = cast<Function>(Struct->getOperand(0));
-        AnnData = cast<ConstantDataArray>(Struct->getOperand(1)->getOperand(0));
+        Function *F = cast<Function>(Struct->getOperand(0));
+        ConstantDataArray *AnnData =
+            cast<ConstantDataArray>(Struct->getOperand(1)->getOperand(0));
 
         StringRef AnnStr = AnnData->getAsString();
         AnnStr = AnnStr.substr(0, AnnStr.size() - 1);
-        Expected<Annotation> Ann = parseAnnotationStr(AnnStr, F->arg_size());
-        if (!Ann) {
-            dbgs() << "Failed to parse annotation: \"" << Ann.takeError()
+        Annotations Ann = ResultAnnotations[F];
+        if (auto Err = parseAnnotationStr(Ann, AnnStr, F->arg_size()); Err) {
+            errs() << "Failed to parse annotation: \"" << Err
                    << "\" for function " << F->getName() << "\n";
             continue;
         }
-        ResultAnnotations[F].push_back(*Ann);
+        ResultAnnotations[F] = Ann;
     }
+
+    LLVM_DEBUG({
+        for (auto &P : ResultAnnotations) {
+            dbgs() << "Annotations for " << P.first->getName() << "\n";
+            P.second.dump(dbgs());
+        }
+    });
 }
 
 inline bool hasValidReturnTy(const Module &M, const Function *F) {
