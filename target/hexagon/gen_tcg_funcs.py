@@ -81,6 +81,9 @@ def gen_tcg_func(f, tag, regs, imms):
         ## tcg_gen_callN.
         declared = []
         ## Handle registers
+        ret_type = hex_common.helper_ret_type(tag, regs).call_arg
+        if ret_type != "void":
+            declared.append(ret_type)
         for arg in hex_common.helper_to_tcg_hvx_call_args(tag, regs, imms):
             declared.append(arg)
 
