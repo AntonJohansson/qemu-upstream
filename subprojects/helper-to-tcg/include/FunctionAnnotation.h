@@ -1,5 +1,5 @@
 //
-//  Copyright(c) 2024 rev.ng Labs Srl. All Rights Reserved.
+//  Copyright(c) 2026 rev.ng Labs Srl. All Rights Reserved.
 //
 //  This program is free software; you can redistribute it and/or modify
 //  it under the terms of the GNU General Public License as published by
@@ -19,38 +19,86 @@
 
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/Support/Format.h>
+#include <llvm/Support/raw_ostream.h>
 #include <stdint.h>
 
-namespace llvm
-{
+namespace llvm {
 class Function;
 }
 
 // Different kind of function annotations which control the behaviour
 // of helper-to-tcg.
-enum class AnnotationKind : uint8_t {
-    // Function should be translated
-    HelperToTcg,
+enum class ArgumentAnnotation : uint8_t {
     // Declares a list of arguments as immediates
-    Immediate,
+    Immediate = 1,
     // Declares a list of arguments as vectors, represented by offsets into
     // the CPU state
-    PtrToOffset,
+    PtrToOffset = 2,
+};
+
+// Different kind of function annotations which control the behaviour
+// of helper-to-tcg.
+enum class FunctionAnnotation : uint8_t {
+    // Function should be translated
+    HelperToTcg = 1,
     // Return value of function is an immediate
-    ReturnsImmediate,
+    ReturnsImmediate = 2,
 };
 
 // Annotation data which may be attached to a function
-struct Annotation {
-    // Indices of function arguments the annotation applies to, only
-    // used for AnnotationKind::[Immediate|PtrToOffset].
-    llvm::SmallVector<uint8_t, 4> ArgIndices;
-    AnnotationKind Kind;
+class Annotations {
+    // 8-bit flag for each argument in a function, fields defined by
+    // `ArgumentAnnotions`.
+    llvm::SmallVector<uint8_t, 4> ArgumentAnnotations;
+    // Flag of function annotations, fields defined by `FunctionsAnnotations`.
+    uint8_t FunctionAnnotations = 0;
+
+  public:
+    inline uint8_t getArgFlag(size_t Index) const {
+        if (Index >= ArgumentAnnotations.size()) {
+            return 0;
+        }
+        return ArgumentAnnotations[Index];
+    }
+
+    // Getters and setters for annotations flags.
+
+    inline void set(FunctionAnnotation FA) {
+        FunctionAnnotations |= (uint8_t)FA;
+    }
+
+    inline void set(size_t Index, ArgumentAnnotation AA) {
+        if (Index >= ArgumentAnnotations.size()) {
+            // Resizing will default initialize any new elements.
+            ArgumentAnnotations.resize(Index + 1);
+        }
+        ArgumentAnnotations[Index] |= (uint8_t)AA;
+    }
+
+    inline bool isSet(FunctionAnnotation FA) const {
+        return (FunctionAnnotations & (uint8_t)FA) != 0;
+    }
+
+    inline bool isSet(size_t Index, ArgumentAnnotation AA) const {
+        uint8_t Flag = getArgFlag(Index);
+        return (Flag & (uint8_t)AA) != 0;
+    }
+
+    // Pretty printing debug information
+    inline void dump(llvm::raw_ostream &Out) const {
+        Out << "Annotations:\n";
+        Out << "  Function: " << llvm::format_hex(FunctionAnnotations, 4)
+            << "\n";
+        for (size_t I = 0; I < ArgumentAnnotations.size(); ++I) {
+            const uint8_t Flag = ArgumentAnnotations[I];
+            Out << "  Argument[" << I << "]: " << llvm::format_hex(Flag, 4)
+                << "\n";
+        }
+    }
 };
 
-// Map from Function * to a list of struct Annotation.  std::map is used here
-// which allocates for each mapped pair due to the value being large
-// (at least 48*3 bits).  If ArgIndices were to be stored out-of-band this could
-// be reduced, and DenseMap would be more appropriate.
-using AnnotationVectorTy = llvm::SmallVector<Annotation, 3>;
-using AnnotationMapTy = llvm::DenseMap<llvm::Function *, AnnotationVectorTy>;
+// Mapping from functions to annotations, this is the main structure to be used
+// by other parts of the codebase when referencing annotations, filled out by
+// `PrepareForOptPass`.
+using AnnotationMapTy = llvm::DenseMap<llvm::Function *, Annotations>;
