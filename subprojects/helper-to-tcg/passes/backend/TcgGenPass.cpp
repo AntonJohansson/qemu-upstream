@@ -49,6 +49,7 @@ struct TranslatedFunction {
     std::string DispatchCode;
     bool IsHelper;
     bool HasVectorTemporaries;
+    bool NeedVectorSizeChangeOps;;
 };
 
 static Expected<TranslatedFunction>
@@ -229,6 +230,7 @@ translateFunction(const Function *F, const LinearBlocks &Blocks,
     }
 
     TF.HasVectorTemporaries = (Tcg.allocatedVectorMemory() > 0);
+    TF.NeedVectorSizeChangeOps = Tcg.NeedVectorSizeChangeOps;
 
     HeaderWriter.flush();
     DispatchWriter.flush();
@@ -250,6 +252,7 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
     SmallPtrSet<Function *, 16> FailedToTranslateFunction;
     SmallPtrSet<Function *, 16> HasTranslatedFunction;
     bool NeedVectorPreamble = false;
+    bool NeedVectorSizeChangeOps = false;
     for (Function &F : M) {
         if (F.isDeclaration()) {
             continue;
@@ -292,8 +295,8 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
             } else {
                 TranslatedFunctions.push_back(*Translated);
                 HasTranslatedFunction.insert(F);
-                NeedVectorPreamble =
-                    NeedVectorPreamble or Translated->HasVectorTemporaries;
+                NeedVectorPreamble |= Translated->HasVectorTemporaries;
+                NeedVectorSizeChangeOps |= Translated->NeedVectorSizeChangeOps; 
                 OutLog << F->getName() << ": OK\n";
             }
         }
@@ -342,6 +345,10 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
 
     if (NeedVectorPreamble) {
         emitVectorPreamble(OutSource);
+    }
+
+    if (NeedVectorSizeChangeOps) {
+        emitVectorSizeChangeOps(OutSource, OutHelpers);
     }
 
     if (ForwardContext) {

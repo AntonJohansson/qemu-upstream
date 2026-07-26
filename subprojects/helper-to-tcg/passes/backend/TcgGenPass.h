@@ -38,6 +38,7 @@ class TcgGenPass : public llvm::PassInfoMixin<TcgGenPass> {
     llvm::raw_ostream &OutHeader;
     llvm::raw_ostream &OutEnabled;
     llvm::raw_ostream &OutLog;
+    llvm::raw_ostream &OutHelpers;
     llvm::StringRef HeaderPath;
     const AnnotationMapTy &Annotations;
     const DebugInfoMapTy &DebugInfo;
@@ -46,11 +47,13 @@ class TcgGenPass : public llvm::PassInfoMixin<TcgGenPass> {
   public:
     TcgGenPass(llvm::raw_ostream &OutSource, llvm::raw_ostream &OutHeader,
                llvm::raw_ostream &OutEnabled, llvm::raw_ostream &OutLog,
-               llvm::StringRef HeaderPath, const AnnotationMapTy &Annotations,
+               llvm::raw_ostream &OutHelpers, llvm::StringRef HeaderPath,
+               const AnnotationMapTy &Annotations,
                const DebugInfoMapTy &DebugInfo, const TcgGlobalMap &TcgGlobals)
         : OutSource(OutSource), OutHeader(OutHeader), OutEnabled(OutEnabled),
-          OutLog(OutLog), HeaderPath(HeaderPath), Annotations(Annotations),
-          DebugInfo(DebugInfo), TcgGlobals(TcgGlobals) {}
+          OutLog(OutLog), OutHelpers(OutHelpers), HeaderPath(HeaderPath),
+          Annotations(Annotations), DebugInfo(DebugInfo),
+          TcgGlobals(TcgGlobals) {}
 
     llvm::PreservedAnalyses run(llvm::Module &M,
                                 llvm::ModuleAnalysisManager &MAM);
