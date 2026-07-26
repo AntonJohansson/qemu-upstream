@@ -108,3 +108,7 @@ DEF_HELPER_2(probe_pkt_scalar_store_s0, void, env, int)
 DEF_HELPER_2(probe_hvx_stores, void, env, int)
 DEF_HELPER_2(probe_pkt_scalar_hvx_stores, void, env, int)
 DEF_HELPER_4(probe_and_commit, void, env, i32, s32, i64)
+
+#if defined(CONFIG_HELPER_TO_TCG)
+# include "helper-to-tcg-support-helpers.h"
+#endif
