@@ -762,8 +762,9 @@ void TcgEmitter::genVecBitsel(const TcgV &Dst, const TcgV &Cond,
 
 void TcgEmitter::genVecCmp(const TcgV &Dst, const CmpInst::Predicate &Pred,
                            const TcgV &Src0, const TcgV &Src1) {
-    // TODO: Return type of llvm vector compare is actually 128 x i1, currently
-    // we keep the same element size.  Requires trunc.
+    // NOTE: Return type of a LLVM vector compare is `<128 x i1>`, here the
+    // operand type is taken as the return type similar to how `icmp` is
+    // mapped.
     const uint32_t VectorSizeInBytes = vectorSizeInBytes(Dst);
     Out << "tcg_gen_gvec_cmp(" << mapPredicate(Pred) << ", " << "MO_"
         << (int)Src0.LlvmSize << ", " << getName(Dst) << ", " << getName(Src0)
@@ -807,12 +808,14 @@ void TcgEmitter::genVecNot(const TcgV &Dst, const TcgV &Src) {
 void TcgEmitter::genVecSizeChange(StringRef Name, uint8_t DstElementBits,
                                   const TcgV &Dst, const TcgV &Src) {
     auto SrcSize = vectorSizeInBytes(Src);
-    auto DstSize = DstElementBits * Src.VectorElementCount / 8;
-    Out << "tcg_gen_gvec_" << Name << "(MO_" << (int)DstElementBits << ", MO_"
-        << (int)Src.LlvmSize << ", " << getName(Dst) << ", " << getName(Src)
-        << ", " << DstSize << ", " << SrcSize << ", " << DstSize << ");\n";
+    Out << "gen_vec_" << Name << "_" << (int)Src.LlvmSize << "_"
+        << (int)DstElementBits << "(" << getName(Dst) << ", " << getName(Src)
+        << ", " << SrcSize << ");\n";
     // Track number of vector operations
     ++NumVectorInstructions;
+    // Indicates definitions of gen_helper_vec_[zext|trunc_sext] need to be
+    // emitted.
+    NeedVectorSizeChangeOps = true;
 }
 
 void TcgEmitter::genVecTrunc(uint8_t DstElementBits, const TcgV &Dst,
@@ -1058,4 +1061,62 @@ void emitVectorPreamble(raw_ostream &Out) {
     Out << "    return offsetof(CPUArchState, " << TempVectorBlock
         << ") + off;\n";
     Out << "}\n";
+}
+
+static void emitVectorSizeChangeHelper(raw_ostream &OutSource,
+                                       raw_ostream &OutHeader, StringRef Name,
+                                       StringRef IntPrefix, int SrcSize,
+                                       int DstSize) {
+    const std::string NameWithTypes =
+        (Twine("vec_") + Name + "_" + Twine(SrcSize) + "_" + Twine(DstSize))
+            .str();
+
+    // Emit helper declarations.
+    OutHeader << "DEF_HELPER_FLAGS_3(" << NameWithTypes
+              << ", TCG_CALL_NO_RWG, void, ptr, ptr, i32)\n";
+
+    // Emit helper definitions.
+    OutSource << "void HELPER(" << NameWithTypes
+              << ")(void *d, void *a, uint32_t size)\n{\n";
+    OutSource << "for (intptr_t i = 0; i < (size / sizeof(" << IntPrefix
+              << SrcSize << "_t)); ++i) {\n";
+    OutSource << IntPrefix << SrcSize << "_t aa = *((" << IntPrefix << SrcSize
+              << "_t *) a + i);\n";
+    OutSource << "*((" << IntPrefix << DstSize << "_t *) d + i) = aa;\n";
+    OutSource << "}\n";
+    OutSource << "}\n\n";
+
+    // Emit gen_vec_*() function invoking helper functions.
+    OutSource << "static inline void G_GNUC_UNUSED gen_" << NameWithTypes
+              << "(intptr_t dofs, intptr_t aofs, uint32_t size)\n{\n";
+    OutSource << "TCGv_ptr d = tcg_temp_new_ptr();\n";
+    OutSource << "TCGv_ptr a = tcg_temp_new_ptr();\n";
+    OutSource << "tcg_gen_addi_ptr(d, tcg_env, dofs);\n";
+    OutSource << "tcg_gen_addi_ptr(a, tcg_env, aofs);\n";
+    OutSource << "gen_helper_" << NameWithTypes
+              << "(d, a, tcg_constant_i32(size));\n";
+    OutSource << "}\n\n";
+}
+
+void emitVectorSizeChangeOps(raw_ostream &OutSource, raw_ostream &OutHeader) {
+    OutSource << "#define HELPER_H \"helper-to-tcg-support-helpers.h\"\n";
+    OutSource << "#include \"exec/helper-proto-common.h\"\n";
+    OutSource << "#include \"exec/helper-proto.h.inc\"\n";
+    OutSource << "#include \"exec/helper-gen-common.h\"\n";
+    OutSource << "#include \"exec/helper-gen.h.inc\"\n";
+
+    const uint8_t Sizes[] = {8, 16, 32, 64};
+    for (uint8_t SmallSize : Sizes) {
+        for (uint8_t LargeSize : Sizes) {
+            if (SmallSize >= LargeSize) {
+                continue;
+            }
+            emitVectorSizeChangeHelper(OutSource, OutHeader, "trunc", "uint",
+                                       LargeSize, SmallSize);
+            emitVectorSizeChangeHelper(OutSource, OutHeader, "zext", "uint",
+                                       SmallSize, LargeSize);
+            emitVectorSizeChangeHelper(OutSource, OutHeader, "sext", "int",
+                                       SmallSize, LargeSize);
+        }
+    }
 }

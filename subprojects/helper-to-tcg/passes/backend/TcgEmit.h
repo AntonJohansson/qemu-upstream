@@ -66,10 +66,10 @@ inline std::string getName(const TcgV &V) {
 
 class TcgEmitter {
     raw_ostream &Out;
-    bool EmittedVectorMem = false;
     CEmitter &C;
     size_t AllocatedVectorMemory = 0;
     size_t NumVectorInstructions = 0;
+    bool EmittedVectorMem = false;
 
     void genVecUnaryCall(StringRef Name, int ElementSize, const TcgV &Dst,
                          const TcgV &Src, const TcgV &Size);
@@ -79,6 +79,8 @@ class TcgEmitter {
                           const TcgV &Dst, const TcgV &Src);
 
   public:
+    bool NeedVectorSizeChangeOps = false;
+
     TcgEmitter(raw_ostream &Out, CEmitter &C) : Out(Out), C(C) {}
 
     inline size_t allocatedVectorMemory() const {
@@ -297,6 +299,7 @@ class CEmitter {
 };
 
 void emitVectorPreamble(raw_ostream &Out);
+void emitVectorSizeChangeOps(raw_ostream &OutSource, raw_ostream &OutHeader);
 
 inline void emitHelperGen(raw_ostream &Out, StringRef Name, Type *ReturnTy,
                           llvm::ArrayRef<Type *> ArgTys) {
