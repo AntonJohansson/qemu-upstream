@@ -34,6 +34,8 @@
 #include <llvm/IR/Module.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 
+#define DEBUG_TYPE "map-temporaries"
+
 using namespace llvm;
 
 // Type to represent a list of free TcgV's that can be reused when
@@ -290,20 +292,6 @@ static bool shouldSkipValue(const Value *const V) {
     return (isa<GlobalValue>(V) or isa<ConstantExpr>(V) or isa<BasicBlock>(V));
 }
 
-// Wrapper function to extract operands from GEP, call,
-// and other instruction
-static const iterator_range<User::const_op_iterator>
-getOperands(const Instruction *const I) {
-    switch (I->getOpcode()) {
-    case Instruction::GetElementPtr:
-        return cast<GetElementPtrInst>(I)->operands();
-    case Instruction::Call:
-        return cast<CallInst>(I)->args();
-    default:
-        return I->operands();
-    }
-}
-
 // A mapping of the return TCG variable to the value RetV is valid
 // if no use of an argument is found between the use of value (where
 // IBegin/BbBegin starts) and it's definition
@@ -393,7 +381,7 @@ Error allocateTemporaries(const Function &F, const LinearBlocks &Blocks,
                           TempAllocationData &TAD) {
     FreeListVector FreeList;
 
-    errs() << "Allocating temporaries for " << F.getName() << "\n";
+    LLVM_DEBUG(dbgs() << "Allocating temporaries for " << F.getName() << "\n");
 
     // The PrepareForOptPass removes all functions with non-int/void return
     // types, assert this assumption.
@@ -423,9 +411,8 @@ Error allocateTemporaries(const Function &F, const LinearBlocks &Blocks,
         if (Ret and Ret->getNumOperands() == 1) {
             Value *RetV = Ret->getReturnValue();
             bool ValidRetV = !isa<Argument>(RetV) and !isa<ConstantInt>(RetV);
-            if (ValidRetV and
-                isRetMapValid(TAD, Begin, End, (*Begin)->rbegin(),
-                              (*Begin)->rend(), RetV)) {
+            if (ValidRetV and isRetMapValid(TAD, Begin, End, (*Begin)->rbegin(),
+                                            (*Begin)->rend(), RetV)) {
                 assert(TAD.hasReturnValue());
                 TAD.Map.try_emplace(RetV, TAD.ReturnValue);
                 TAD.flags |= SkipReturnMov;
@@ -463,13 +450,11 @@ Error allocateTemporaries(const Function &F, const LinearBlocks &Blocks,
                 auto It = TAD.Map.find(&I);
                 if (It != TAD.Map.end() and (It->second.Kind == IrImmediate or
                                              It->second.ConstantExpression)) {
-                    errs() << "SKIPPING MAPPED CONSTEXPR: " << It->second.Name
-                           << "\n";
                     continue;
                 }
             }
 
-            errs() << "  For: " << I << "\n";
+            LLVM_DEBUG(dbgs() << "  For: " << I << "\n");
 
             // For calls to the identity mapping pseudo instruction
             // we simply want to propagate the type allocated for the result
@@ -482,26 +467,13 @@ Error allocateTemporaries(const Function &F, const LinearBlocks &Blocks,
                     auto It = TAD.Map.find(cast<Value>(&I));
                     assert(It != TAD.Map.end());
                     const TcgV Original = It->second;
-                    errs() << "    Identity mapping";
+                    LLVM_DEBUG(dbgs() << "    Identity mapping");
                     if (TAD.Map.find(Arg) != TAD.Map.end()) {
-                        errs() << " (forward)\n";
+                        LLVM_DEBUG(dbgs() << " (forward)\n");
                         // Propagate forward
                         Expected<TcgV> Tcg = mapValue(TAD, Annotations,
                                                       DebugInfo, FreeList, Arg);
                         assert(Tcg);
-
-                        errs() << "      > Arg TcgSize: " << Tcg.get().TcgSize
-                               << "\n";
-                        errs() << "      > Ret TcgSize: " << Original.TcgSize
-                               << "\n";
-                        errs() << "      > Arg LlvmSize: "
-                               << (int)Tcg.get().LlvmSize << "\n";
-                        errs() << "      > Ret LlvmSize: "
-                               << (int)Original.LlvmSize << "\n";
-                        errs() << "      > Arg Kind: " << (int)Tcg.get().Kind
-                               << "\n";
-                        errs() << "      > Ret Kind: " << (int)Original.Kind
-                               << "\n";
 
                         TcgV Propagated = Tcg.get();
                         Propagated.LlvmSize = Original.LlvmSize;
@@ -519,22 +491,16 @@ Error allocateTemporaries(const Function &F, const LinearBlocks &Blocks,
 
                         TAD.Map[cast<Value>(&I)] = Propagated;
 
-                        errs() << "      Arg: " << *Arg << "\n";
-                        errs() << "      Ret: " << Propagated.Id << "\n";
-                        errs() << "      < Arg TcgSize: " << Tcg.get().TcgSize
-                               << "\n";
-                        errs() << "      < Ret TcgSize: " << Propagated.TcgSize
-                               << "\n";
-                        errs() << "      < Arg LlvmSize: "
-                               << (int)Tcg.get().LlvmSize << "\n";
-                        errs() << "      < Ret LlvmSize: "
-                               << (int)Propagated.LlvmSize << "\n";
-                        errs() << "      < Arg Kind: " << (int)Tcg.get().Kind
-                               << "\n";
-                        errs() << "      < Ret Kind: " << (int)Propagated.Kind
-                               << "\n";
+                        LLVM_DEBUG({
+                            dbgs() << "Original:\n";
+                            Original.dump(dbgs());
+                            dbgs() << "Arg:\n";
+                            Tcg->dump(dbgs());
+                            dbgs() << "Ret:\n";
+                            Propagated.dump(dbgs());
+                        });
                     } else {
-                        errs() << " (backward)\n";
+                        LLVM_DEBUG(dbgs() << " (forward)\n");
                         // Propagate back
                         TcgV Propagated = It->second;
                         // if (Propagated.Kind == IrPtrToOffset and
@@ -546,17 +512,16 @@ Error allocateTemporaries(const Function &F, const LinearBlocks &Blocks,
                                 dyn_cast<IntegerType>(Arg->getType())) {
                             Propagated.LlvmSize = IntTy->getBitWidth();
                         }
-                        TAD.map(Arg, Propagated);
+                        TAD.Map[Arg] = Propagated;
 
-                        errs() << "      Arg: " << *Arg << "\n";
-                        errs() << "      Ret: " << It->second.Id << "\n";
-                        errs()
-                            << "      Tcg: " << (int)It->second.TcgSize << "\n";
-                        errs() << "      Llvm: " << (int)It->second.LlvmSize
-                               << "\n";
-                        errs()
-                            << "      Kind: " << (int)It->second.Kind << "\n";
+                        LLVM_DEBUG({
+                            dbgs() << "Original:\n";
+                            Original.dump(dbgs());
+                            dbgs() << "Ret:\n";
+                            Propagated.dump(dbgs());
+                        });
                     }
+
                     continue;
                 }
             }
@@ -594,11 +559,13 @@ Error allocateTemporaries(const Function &F, const LinearBlocks &Blocks,
                     return Tcg.takeError();
                 }
 
-                errs() << "    Arg: " << *V << "\n";
-                errs() << "    Ret: " << Tcg.get().Id << "\n";
-                errs() << "      Tcg: " << Tcg.get().TcgSize << "\n";
-                errs() << "      Llvm: " << (int)Tcg.get().LlvmSize << "\n";
-                errs() << "      Kind: " << Tcg.get().Kind << "\n";
+                LLVM_DEBUG({
+                    dbgs() << "    Arg: " << *V << "\n";
+                    dbgs() << "    Ret: " << Tcg.get().Id << "\n";
+                    dbgs() << "      Tcg: " << Tcg.get().TcgSize << "\n";
+                    dbgs() << "      Llvm: " << (int)Tcg.get().LlvmSize << "\n";
+                    dbgs() << "      Kind: " << Tcg.get().Kind << "\n";
+                });
 
                 // If our value V got mapped to the return value,
                 // make sure the mapping is valid
@@ -608,8 +575,8 @@ Error allocateTemporaries(const Function &F, const LinearBlocks &Blocks,
                 // clobbering in the case that arguments and the return
                 // value overlap.
                 if (TAD.hasReturnValue() and *Tcg == TAD.ReturnValue) {
-                    bool Valid = isRetMapValid(TAD, ItBB, ItBBEnd, ItInst,
-                                               ItInstEnd, V);
+                    bool Valid =
+                        isRetMapValid(TAD, ItBB, ItBBEnd, ItInst, ItInstEnd, V);
                     if (!SeenArgUse and Valid) {
                         continue;
                     }
