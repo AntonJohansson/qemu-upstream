@@ -870,7 +870,6 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                     if (!Res) {
                         return Res.takeError();
                     }
-                    // TODO(anjo): Hack
                     Tcg.genVecSext(Res.get().LlvmSize, Res.get(), SrcVal.get());
                 } else {
                     Expected<TcgV> Res = Mapper.mapAndEmit(&I);
@@ -946,7 +945,6 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                     if (!Res) {
                         return Res.takeError();
                     }
-                    // TODO(anjo): Hack
                     Tcg.genVecZext(Res.get().LlvmSize, Res.get(), SrcVal.get());
                 } else {
                     return mkError("Invalid TcgSize!");
@@ -999,7 +997,6 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                         return mkError("Invalid TcgSize!");
                     }
                 } else if (Res.get().Kind == IrPtrToOffset) {
-                    // TODO(anjo): Hack
                     Tcg.genVecTrunc(Res.get().LlvmSize, Res.get(),
                                     SrcVal.get());
                 } else {
@@ -1043,11 +1040,11 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                         return mkError("couldn't map binary op res", &I);
                     }
 
-                    // Adapt sizes to account for boolean values, with
-                    // LlvmSize == 1 and TcgSize == 32 or 64.
+                    // Adapt sizes to account for boolean values where
+                    // `LlvmSize` is 1, and `TcgSize` is either 32 or 64.
                     //
                     // Also materialize both arguments to skip trivial
-                    // sanity checks found in tcg_gen_[op]i*() since e.g.
+                    // sanity checks found in `tcg_gen_[op]i*()` since e.g.
                     // LLVM wouldn't leave an add instruction with a 0
                     // operand.  This is also important to handle situations
                     // such as
@@ -1071,7 +1068,7 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                     //        tcg_gen_[op]i*(res, src, arg);
                     //    }
                     //
-                    // is feasible with some help from canoncializeIR().
+                    // is feasible with some help from `canoncializeIR()`.
                     TcgSizeAdapter AOp1(Tcg, Tcg.materialize(Op1));
                     TcgSizeAdapter AOp2(Tcg, Tcg.materialize(Op2));
 
