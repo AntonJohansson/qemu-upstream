@@ -142,6 +142,11 @@ cl::opt<std::string>
 cl::opt<std::string> OutputLogFile("output-log", cl::desc("output log file"),
                                    cl::init("helper-to-tcg-log"), cl::cat(Cat));
 
+cl::opt<std::string> OutputHelpersFile("output-helpers",
+                                       cl::desc("output support helper.h file"),
+                                       cl::init("helper-to-tcg-support-helpers.h"),
+                                       cl::cat(Cat));
+
 cl::opt<bool>
     ErrorOnTranslationFailure("error-on-translation-failure",
                               cl::desc("Abort translation on first failure"),
@@ -323,10 +328,11 @@ int main(int argc, char **argv) {
     ToolOutputFile OutHeader(OutputHeaderFile, EC, compat::OpenFlags);
     ToolOutputFile OutEnabled(OutputEnabledFile, EC, compat::OpenFlags);
     ToolOutputFile OutLog(OutputLogFile, EC, compat::OpenFlags);
+    ToolOutputFile OutHelpers(OutputHelpersFile, EC, compat::OpenFlags);
     assert(!EC);
 
     MPM.addPass(TcgGenPass(OutSource.os(), OutHeader.os(), OutEnabled.os(),
-                           OutLog.os(), OutputHeaderFile, Annotations,
+                           OutLog.os(), OutHelpers.os(), OutputHeaderFile, Annotations,
                            DebugInfo, TcgGlobals));
 
     MPM.run(*M.get(), MAM);
@@ -335,6 +341,7 @@ int main(int argc, char **argv) {
     OutHeader.keep();
     OutEnabled.keep();
     OutLog.keep();
+    OutHelpers.keep();
 
     return 0;
 }
