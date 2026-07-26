@@ -27,6 +27,7 @@
 #include <llvm/ADT/SmallSet.h>
 #include <llvm/ADT/StringRef.h>
 #include <llvm/IR/BasicBlock.h>
+#include <llvm/IR/Instructions.h>
 #include <llvm/Support/Error.h>
 
 //
@@ -72,6 +73,19 @@ struct TempAllocationData {
         return Map.try_emplace(V, T).first->second;
     }
 };
+
+inline
+const llvm::iterator_range<llvm::User::const_op_iterator>
+getOperands(const llvm::Instruction *const I) {
+    switch (I->getOpcode()) {
+    case Instruction::GetElementPtr:
+        return llvm::cast<llvm::GetElementPtrInst>(I)->operands();
+    case Instruction::Call:
+        return llvm::cast<llvm::CallInst>(I)->args();
+    default:
+        return I->operands();
+    }
+}
 
 // Defined in MapArguments.cpp
 llvm::Error mapArguments(const llvm::Function &F,
