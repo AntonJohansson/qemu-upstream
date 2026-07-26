@@ -106,13 +106,6 @@ LinearBlocks linearizeBlocks(Module &M, Function &F,
     EraseInstVec InstToErase;
     auto &RI = FAM.getResult<RegionInfoAnalysis>(F);
 
-    // Perform a second pass over the instructions. Can be combined with the
-    // above by using a worklist and making sure we have access to the
-    // BasicBlock.
-    //
-    // TODO(anjo):
-    //
-    // Depends on icmp,select -> @movcond
     ReversePostOrderTraversal<Function *> RPOT(&F);
     for (auto BBIt = RPOT.begin(); BBIt != RPOT.end(); ++BBIt) {
         Blocks.push_back(*BBIt);
