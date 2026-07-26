@@ -166,21 +166,6 @@ static Expected<TcgV> mapConstant(TempAllocationData &TAD,
     return mkError("Unable to map value ", V);
 }
 
-// TODO: DEDUP
-// Wrapper function to extract operands from GEP, call,
-// and other instruction
-static const iterator_range<User::const_op_iterator>
-getOperands(const Instruction *const I) {
-    switch (I->getOpcode()) {
-    case Instruction::GetElementPtr:
-        return cast<GetElementPtrInst>(I)->operands();
-    case Instruction::Call:
-        return cast<CallInst>(I)->args();
-    default:
-        return I->operands();
-    }
-}
-
 Error propagateConstantExpressions(CEmitter &C, const Function &F,
                                    const LinearBlocks &Blocks,
                                    const AnnotationMapTy &AnnotationMap,
