@@ -17,20 +17,18 @@
 
 #pragma once
 
-#include <llvm/Support/Error.h>
 #include <llvm/IR/Value.h>
-#include <llvm/IR/ModuleSlotTracker.h>
+#include <llvm/Support/Error.h>
 
-inline llvm::Error mkError(const llvm::StringRef Msg)
-{
+inline llvm::Error mkError(const llvm::StringRef Msg) {
     return llvm::createStringError(llvm::inconvertibleErrorCode(), Msg);
 }
 
-// TODO: Usage of mkError and dbgs() for serializing Values is __really__ slow,
-// and should only occur for error reporting.  Wrap these in a class with a
-// ModuleSlotTracker.
-inline llvm::Error mkError(const llvm::StringRef Msg, const llvm::Value *V)
-{
+// TODO: Usage of `mkError()` and `dbgs()` for serializing `Value`s is
+// __really__ slow, and should only occur for error reporting.
+// `ModuleSlotTracker` could be used which would speed up repeated serialization
+// of a `Value`.
+inline llvm::Error mkError(const llvm::StringRef Msg, const llvm::Value *V) {
     std::string Str;
     llvm::raw_string_ostream Stream(Str);
     Stream << Msg;
