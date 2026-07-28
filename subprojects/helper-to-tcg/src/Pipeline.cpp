@@ -60,6 +60,7 @@ cl::OptionCategory CatPipeline("Pipeline Options");
 cl::OptionCategory CatQemu("QEMU Integration Options");
 cl::OptionCategory CatVector("Vector Layout Options");
 cl::OptionCategory CatBranch("User Branch Integration Options");
+cl::OptionCategory CatBackend("Backend Options");
 
 cl::opt<std::string>
     HelperPrefix("helper-prefix",
@@ -143,8 +144,8 @@ class TcgTTI : public BasicTTIImplBase<TcgTTI> {
 
 int main(int argc, char **argv) {
     InitLLVM X(argc, argv);
-    cl::HideUnrelatedOptions({&CatPipeline, &CatQemu, &CatVector, &CatBranch});
-
+    cl::HideUnrelatedOptions(
+        {&CatPipeline, &CatQemu, &CatVector, &CatBranch, &CatBackend});
     InitializeAllTargets();
     InitializeAllTargetMCs();
     PassRegistry &Registry = *PassRegistry::getPassRegistry();

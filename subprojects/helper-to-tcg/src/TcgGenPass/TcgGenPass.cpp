@@ -24,7 +24,10 @@
 #include "MapAnnotationAnalysis.hpp"
 #include "MapDebugInfoAnalysis.hpp"
 #include "MapTcgGlobalAnalysis.hpp"
+#include "StringBuilder.hpp"
+#include "TcgEmit.hpp"
 #include "TcgType.hpp"
+#include "ValueMapping.hpp"
 #include "llvm/Support/FileSystem.h"
 
 #include <llvm/ADT/PostOrderIterator.h>
@@ -80,12 +83,28 @@ static cl::opt<bool>
                  cl::desc("Don't log failed translations to stderr"),
                  cl::init(false), cl::cat(CatVector));
 
+static cl::opt<uint32_t> MaxVectorTempBytes(
+    "max-vector-temp-bytes",
+    cl::desc("Maximum bytes to be allocated for vector temporaries"),
+    cl::init(0), cl::cat(CatVector));
+
+static cl::opt<uint32_t> MaxVectorInstructions(
+    "max-vector-instructions",
+    cl::desc(
+        "Maximum number of vector instructions an emitted function may have"),
+    cl::init(0), cl::cat(CatVector));
+
+// Strings are owned by the module-level `StringBuilder`.
 struct TranslatedFunction {
     StringRef Name;
     StringRef Decl;
     StringRef Code;
     StringRef DispatchCode;
     bool IsHelper = false;
+    bool IsVectorInstruction = false;
+    bool NeedDisasContext = false;
+    bool HasVectorTemporaries = false;
+    bool NeedVectorSizeChangeOps = false;
 };
 
 static Expected<TranslatedFunction>
@@ -93,7 +112,8 @@ translateFunction(Module &M, FunctionAnalysisManager &FAM, Function *F,
                   const TcgGlobalMapTy &TcgGlobals,
                   const AnnotationMapTy &Annotations,
                   const DebugInfoMapTy &DebugInfo,
-                  const SmallPtrSet<Function *, 16> &HasTranslatedFunction) {
+                  const SmallPtrSet<Function *, 16> &HasTranslatedFunction,
+                  StringBuilder &Scratch, StringBuilder &Output) {
     assert(!F->isDeclaration());
 
     TranslatedFunction TF = {
@@ -104,6 +124,14 @@ translateFunction(Module &M, FunctionAnalysisManager &FAM, Function *F,
         // Remove prefix for helper functions to get cleaner emitted names
         TF.IsHelper = consumeHelperPrefix(TF.Name);
     }
+
+    // `Scratch` owns all function-local strings (`TcgV` names, constant
+    // expressions, ...) and is reset between functions.
+    SmallString<4096> Body;
+    raw_svector_ostream Out(Body);
+    CEmitter CE(Scratch);
+    TcgEmitter TE(Out, CE, Scratch);
+    TempAllocationData TAD;
 
     // Following block of function calls make up the majority of the backend,
     // the rest is mostly string emission.
@@ -119,7 +147,48 @@ translateFunction(Module &M, FunctionAnalysisManager &FAM, Function *F,
         });
     }
 
-    return mkError("Translation not implemented");
+    SmallVector<TcgV, 4> CArgs;
+    if (!F->getReturnType()->isVoidTy()) {
+        assert(TAD.hasReturnValue());
+        TF.IsVectorInstruction = (TAD.ReturnValue.Kind == IrPtrToVector);
+        CArgs.push_back(TAD.ReturnValue);
+    }
+    for (const Argument &Arg : F->args()) {
+        TcgV T = TAD.Map[&Arg];
+        TF.IsVectorInstruction |= (T.Kind == IrPtrToVector);
+        CArgs.push_back(T);
+    }
+
+    StringRef GenHelperCall =
+        translatedHelperCall(TE, CE, Output, TF.Name, CArgs);
+    StringRef Declaration =
+        translatedDeclaration(TE, Output, TF.Name, CArgs, TE.NeedDisasContext);
+    StringRef Definition = translatedDefinition(Output, F, Declaration, Body);
+
+    TF.DispatchCode = GenHelperCall;
+    TF.Decl = Declaration;
+    TF.Code = Definition;
+
+    if (MaxVectorTempBytes > 0 and
+        TE.allocatedVectorMemory() > MaxVectorTempBytes) {
+        return mkError(formatv("Uses too much vector memory: {0} > {1}",
+                               TE.allocatedVectorMemory(), MaxVectorTempBytes)
+                           .str());
+    }
+
+    if (MaxVectorInstructions > 0 and
+        TE.numVectorInstructions() > MaxVectorInstructions) {
+        return mkError(formatv("Uses too many vector instructions: {0} > {1}",
+                               TE.numVectorInstructions(),
+                               MaxVectorInstructions)
+                           .str());
+    }
+
+    TF.HasVectorTemporaries = (TE.allocatedVectorMemory() > 0);
+    TF.NeedVectorSizeChangeOps = TE.NeedVectorSizeChangeOps;
+    TF.NeedDisasContext |= TE.NeedDisasContext;
+
+    return TF;
 }
 
 PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
@@ -155,6 +224,13 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
     // already been translated, or the translation failed.
     SmallPtrSet<Function *, 16> FailedToTranslateFunction;
     SmallPtrSet<Function *, 16> HasTranslatedFunction;
+    bool NeedVectorMem = false;
+    bool NeedVectorSizeChangeOps = false;
+    bool NeedDisasContext = false;
+    // `Output` owns the emitted code of all translated functions, `Scratch`
+    // owns function-local strings and is reset between functions.
+    StringBuilder Output;
+    StringBuilder Scratch;
     for (Function &F : M) {
         if (F.isDeclaration()) {
             continue;
@@ -181,10 +257,11 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
             // Reset variable IDs for the current function, since al TcgVs are
             // function-local.
             TcgV::resetId();
+            Scratch.reset();
 
             auto Translated =
                 translateFunction(M, FAM, F, TcgGlobals, Annotations, DebugInfo,
-                                  HasTranslatedFunction);
+                                  HasTranslatedFunction, Scratch, Output);
             if (!Translated) {
                 FailedToTranslateFunction.insert(F);
                 if (!SilentErrors) {
@@ -197,6 +274,9 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
             } else {
                 TranslatedFunctions.push_back(*Translated);
                 HasTranslatedFunction.insert(F);
+                NeedVectorMem |= Translated->HasVectorTemporaries;
+                NeedVectorSizeChangeOps |= Translated->NeedVectorSizeChangeOps;
+                NeedDisasContext |= Translated->NeedDisasContext;
             }
         }
     }
@@ -210,6 +290,9 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
     OutSource << "#include \"tcg/tcg-op-gvec.h\"\n";
     OutSource << "#include \"tcg/tcg.h\"\n";
     // OutSource << "#include \"exec/helper-gen.h\"\n";
+    if (NeedDisasContext) {
+        OutSource << "#include \"translate.h\"\n";
+    }
     OutSource << "#include \"tcg/tcg-global-mappings.h\"\n";
     // if (MmuIndexFunction.size() > 0) {
     //     OutSource << "#include \"exec/translation-block.h\"";
@@ -236,11 +319,49 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
         }
     }
 
+    if (NeedVectorSizeChangeOps) {
+        emitVectorSizeChangeOps(OutSource, OutHelpers, VL);
+    }
+
+    if (NeedVectorMem) {
+        emitVectorMem(OutSource);
+    }
+
+    if (NeedDisasContext) {
+        OutHeader << "struct DisasContext;\n";
+        OutHeader << "typedef struct DisasContext DisasContext;\n";
+        OutSource << "#include \"translate.h\"\n";
+    }
+
     // Emit translated functions
     for (auto &TF : TranslatedFunctions) {
         OutSource << TF.Code << '\n';
         OutHeader << TF.Decl << '\n';
         OutEnabled << TF.Name << '\n';
+        if (TF.NeedDisasContext) {
+            OutManual << TF.Name << '\n';
+        }
+    }
+
+    OutHeader << "#include \"tcg/helper-info.h\"\n";
+    OutHeader << "#include \"exec/helper-head.h.inc\"\n";
+    for (Function &F : M) {
+        StringRef Name = F.getName();
+        if (!consumeHelperPrefix(Name)) {
+            continue;
+        }
+        if (!HasTranslatedFunction.contains(&F)) {
+            SmallVector<Type *> ArgTys;
+            for (auto &A : F.args()) {
+                ArgTys.push_back(A.getType());
+            }
+            emitHelperGen(OutHeader, Name, F.getReturnType(), ArgTys);
+        }
+    }
+    for (TranslatedFunction &TF : TranslatedFunctions) {
+        if (!TF.NeedDisasContext) {
+            OutHeader << TF.DispatchCode;
+        }
     }
 
     OutSourceFile.keep();
