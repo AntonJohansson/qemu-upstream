@@ -40,6 +40,8 @@ using llvm::Value;
 
 class CEmitter;
 
+struct VectorLayout;
+
 inline std::string getName(const TcgV &V) {
     if (V.HasName or V.ConstantExpression) {
         return V.Name;
@@ -264,7 +266,7 @@ class TcgEmitter {
     void genVecMemcpy(const TcgV &Dst, const TcgV &Src, const TcgV &Size);
     void genVecMemset(const TcgV &Dst, const TcgV &Src, const TcgV &Size);
     void genVecSplat(const TcgV &Dst, const TcgV &Src);
-    void genVecArrSplat(const TcgV &Dst, SmallVector<TcgV, 16> &Arr);
+    void genVecArrSplat(const TcgV &Dst, const TcgV &Src);
     void genVecBitsel(const TcgV &Dst, const TcgV &Cond, const TcgV &Src0,
                       const TcgV &Src1);
     void genVecCmp(const TcgV &Dst, const CmpInst::Predicate &Pred,
@@ -298,8 +300,8 @@ class CEmitter {
                const TcgV &Src1);
 };
 
-void emitVectorPreamble(raw_ostream &Out);
-void emitVectorSizeChangeOps(raw_ostream &OutSource, raw_ostream &OutHeader);
+void emitVectorMem(raw_ostream &Out);
+void emitVectorSizeChangeOps(raw_ostream &OutSource, raw_ostream &OutHeader, const VectorLayout &VL);
 
 inline void emitHelperGen(raw_ostream &Out, StringRef Name, Type *ReturnTy,
                           llvm::ArrayRef<Type *> ArgTys) {

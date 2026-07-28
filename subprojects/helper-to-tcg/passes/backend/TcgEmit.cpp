@@ -17,7 +17,10 @@
 
 #include "TcgEmit.h"
 #include "CmdLineOptions.h"
+#include "VectorLayout.hpp"
 #include "backend/TcgType.h"
+
+#include <algorithm> // For std::max
 
 using namespace llvm;
 
@@ -733,18 +736,22 @@ void TcgEmitter::genVecSplat(const TcgV &Dst, const TcgV &Src) {
     genVecMemset(Dst, Src, Size);
 }
 
-void TcgEmitter::genVecArrSplat(const TcgV &Dst, SmallVector<TcgV, 16> &Arr) {
-    const uint32_t VectorSizeInBytes = vectorSizeInBytes(Dst);
+void TcgEmitter::genVecArrSplat(const TcgV &Dst, const TcgV &Src) {
+    const uint32_t SrcSize = vectorSizeInBytes(Src);
+    const uint32_t DstSize = vectorSizeInBytes(Dst);
     const std::string DstName = getName(Dst);
+    // NOTE: We are emitting static constant arrays of `uint64_t[]` with the
+    // purpose of initializing vectors to these constants using
+    // `tcg_gen_gvec_mov_var()`.  This should be equivalent to a vectorized load
+    // from a constant pointer into the read-only section of the binary, into a
+    // guest vector.  If this is problematic we'll have resort to adding
+    // constant vector storage to `env` if needed.
     const std::string ArrData = Twine(DstName).concat("_data").str();
-    Out << C.intType(false, Dst.LlvmSize) << " " << ArrData << "[] = {";
-    emitArgListTcg(Arr.begin(), Arr.end());
-    Out << "};\n";
-    // NOTE: We are using global tcg_env here as not all functions that might
-    // emit constants take env.
-    Out << "tcg_gen_gvec_constant(MO_" << (int)Dst.LlvmSize << ", "
-        << getName(getGlobalEnv()) << ", " << DstName << ", " << ArrData << ", "
-        << VectorSizeInBytes << ");\n";
+    Out << "static const " << C.intType(false, Src.LlvmSize) << " " << ArrData
+        << "[] = " << getName(Src) << ";\n";
+    Out << "tcg_gen_gvec_mov_var(MO_" << (int)Src.LlvmSize << ", "
+        << getName(getGlobalEnv()) << ", " << DstName << ", tcg_constant_ptr("
+        << ArrData << "), 0, " << SrcSize << ", " << DstSize << ");\n";
     // Track number of vector operations
     ++NumVectorInstructions;
 }
@@ -1047,7 +1054,7 @@ TcgV CEmitter::binop(Instruction::BinaryOps Opcode, const TcgV &Src0,
     return TcgV::makeImmediate(Op, LargestTcgSize, LargestLlvmSize);
 }
 
-void emitVectorPreamble(raw_ostream &Out) {
+void emitVectorMem(raw_ostream &Out) {
     Out << "typedef struct VectorMem {\n";
     Out << "    uint32_t allocated;\n";
     Out << "} VectorMem;\n\n";
@@ -1098,14 +1105,44 @@ static void emitVectorSizeChangeHelper(raw_ostream &OutSource,
     OutSource << "}\n\n";
 }
 
-void emitVectorSizeChangeOps(raw_ostream &OutSource, raw_ostream &OutHeader) {
+static void emitVectorIndex(raw_ostream &OutSource, const VectorLayout &VL,
+                            size_t LaneSize) {
+    const size_t LanesPerColumn = 64 / LaneSize;
+    const size_t ColumnsPerBlock = VL.BlockBytes / 8;
+    OutSource << "inline size_t ind_" << LaneSize << "(size_t i) {\n";
+    OutSource << "const size_t c = i / " << LanesPerColumn << ";\n";
+    OutSource << "const size_t b = c / " << ColumnsPerBlock << ";\n";
+    OutSource << "const size_t ci = i % " << LanesPerColumn << ";\n";
+    OutSource << "const size_t bc = c % " << ColumnsPerBlock << ";\n";
+    OutSource << "return " << (8 * VL.BlockBytes) / LaneSize << " * b";
+    if (VL.HostBigEndian ^ (VL.Lane0 == MostSignificant)) {
+        OutSource << " + " << LanesPerColumn << " * (" << ColumnsPerBlock - 1
+                  << " - bc)";
+    } else {
+        OutSource << " + " << LanesPerColumn << " * bc";
+    }
+    if (VL.HostBigEndian ^ (VL.Lane0 == MostSignificant)) {
+        OutSource << " + (" << LanesPerColumn - 1 << " - ci);\n";
+    } else {
+        OutSource << " + ci;\n";
+    }
+    OutSource << "}\n\n";
+}
+
+void emitVectorSizeChangeOps(raw_ostream &OutSource, raw_ostream &OutHeader,
+                             const VectorLayout &VL) {
     OutSource << "#define HELPER_H \"helper-to-tcg-support-helpers.h\"\n";
     OutSource << "#include \"exec/helper-proto-common.h\"\n";
     OutSource << "#include \"exec/helper-proto.h.inc\"\n";
     OutSource << "#include \"exec/helper-gen-common.h\"\n";
-    OutSource << "#include \"exec/helper-gen.h.inc\"\n";
+    OutSource << "#include \"exec/helper-gen.h.inc\"\n\n";
 
     const uint8_t Sizes[] = {8, 16, 32, 64};
+
+    for (uint8_t Size : Sizes) {
+        emitVectorIndex(OutSource, VL, Size);
+    }
+
     for (uint8_t SmallSize : Sizes) {
         for (uint8_t LargeSize : Sizes) {
             if (SmallSize >= LargeSize) {
