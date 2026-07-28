@@ -41,6 +41,7 @@
 #include <llvm/PassRegistry.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/CommandLine.h>
+#include <llvm/Support/Debug.h>
 #include <llvm/Support/InitLLVM.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/TargetSelect.h>
@@ -49,6 +50,8 @@
 #include <llvm/Transforms/Scalar/DCE.h>
 #include <llvm/Transforms/Scalar/SROA.h>
 
+#define DEBUG_TYPE "pipeline"
+
 using namespace llvm;
 
 cl::OptionCategory Cat("helper-to-tcg Options");
@@ -56,6 +59,16 @@ cl::OptionCategory Cat("helper-to-tcg Options");
 // Options for pipeline
 cl::opt<std::string> InputFile(cl::Positional, cl::desc("[input LLVM module]"),
                                cl::cat(Cat));
+
+// Debug options
+#ifndef NDEBUG
+static cl::opt<bool> Debug("debug", cl::desc("Enable debug logging (slow)"),
+                           cl::init(false), cl::cat(Cat));
+static cl::opt<std::string>
+    DebugOnly("debug-only",
+              cl::desc("Enable debug logging for a specific pass"),
+              cl::init(""), cl::cat(Cat));
+#endif
 
 // Options for PrepareForOptPass
 cl::opt<bool> TranslateAllHelpers(
