@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Value.h"
 
@@ -60,6 +61,11 @@ llvm::ArrayRef<PseudoInstArg> pseudoInstArgTypes(PseudoInst Inst);
 llvm::FunctionCallee pseudoInstFunction(llvm::Module &M, PseudoInst Inst,
                                         llvm::Type *RetType,
                                         llvm::ArrayRef<llvm::Type *> ArgTypes);
+
+llvm::CallInst *createPseudoInstCall(llvm::Module &M,
+                                     llvm::IRBuilder<> &Builder,
+                                     PseudoInst Inst, llvm::Type *RetType,
+                                     llvm::ArrayRef<llvm::Value *> Values);
 
 // Reverse mapping of above, takes a call instruction and attempts to map the
 // callee to a PseudoInst.

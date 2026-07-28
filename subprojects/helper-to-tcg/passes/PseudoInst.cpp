@@ -23,6 +23,7 @@
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/Support/Casting.h>
+#include <llvm/Support/ModRef.h>
 
 using namespace llvm;
 
@@ -104,9 +105,40 @@ llvm::ArrayRef<PseudoInstArg> pseudoInstArgTypes(PseudoInst Inst) {
     return PseudoInstArgTypes[Inst];
 }
 
+static void assertMatchingType(PseudoInstArg Expected, Type *Ty) {
+    const Type::TypeID Id = Ty->getTypeID();
+    switch (Expected) {
+    case ArgAny:
+        return;
+    case ArgInt:
+        assert(Id == Type::IntegerTyID);
+        return;
+    case ArgVec:
+        assert(Id == Type::FixedVectorTyID);
+        return;
+    case ArgPtr:
+        assert(Id == Type::PointerTyID);
+        return;
+    case ArgLabel:
+        assert(Id == Type::LabelTyID);
+        return;
+    case ArgVoid:
+        assert(Id == Type::VoidTyID);
+        return;
+    default:
+        abort();
+    };
+}
+
 llvm::FunctionCallee pseudoInstFunction(llvm::Module &M, PseudoInst Inst,
                                         llvm::Type *RetType,
                                         llvm::ArrayRef<llvm::Type *> ArgTypes) {
+    ArrayRef<PseudoInstArg> PArgTypes = pseudoInstArgTypes(Inst);
+    assert(PArgTypes.size() == ArgTypes.size());
+    for (size_t I = 0; I < ArgTypes.size(); ++I) {
+        assertMatchingType(PArgTypes[I], ArgTypes[I]);
+    }
+
     auto *FT = llvm::FunctionType::get(RetType, ArgTypes, false);
 
     std::string FnName{PseudoInstName[Inst]};
@@ -124,9 +156,25 @@ llvm::FunctionCallee pseudoInstFunction(llvm::Module &M, PseudoInst Inst,
 
     llvm::FunctionCallee Fn = M.getOrInsertFunction(FnName, FT);
     auto *F = cast<Function>(Fn.getCallee());
+    if (!RetType->isVoidTy()) {
+        F->addFnAttr(Attribute::getWithMemoryEffects(
+            M.getContext(), MemoryEffects::readOnly()));
+    }
     MapFuncToInst.insert({F, Inst});
 
     return Fn;
+}
+
+llvm::CallInst *createPseudoInstCall(llvm::Module &M, IRBuilder<> &Builder,
+                                     PseudoInst Inst, llvm::Type *RetType,
+                                     llvm::ArrayRef<llvm::Value *> Values) {
+    SmallVector<Type *, 8> ArgTypes;
+    for (Value *V : Values) {
+        ArgTypes.push_back(V->getType());
+    }
+
+    FunctionCallee Fn = pseudoInstFunction(M, Inst, RetType, ArgTypes);
+    return Builder.CreateCall(Fn, Values);
 }
 
 // Takes value as convenience
