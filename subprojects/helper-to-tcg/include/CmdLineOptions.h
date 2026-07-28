@@ -46,3 +46,7 @@ extern llvm::cl::opt<bool> OutputDispatcher;
 extern llvm::cl::opt<bool> AllowDeclCall;
 extern llvm::cl::opt<bool> ForwardContext;
 extern llvm::cl::opt<bool> EmitVectorPreamble;
+
+extern llvm::cl::opt<bool> VecForceBigEndian;
+extern llvm::cl::opt<size_t> VecBlockBytes;
+extern llvm::cl::opt<std::string> VecBlockLane0;
