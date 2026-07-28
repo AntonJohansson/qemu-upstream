@@ -251,7 +251,7 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
     // already been translated, or the translation failed.
     SmallPtrSet<Function *, 16> FailedToTranslateFunction;
     SmallPtrSet<Function *, 16> HasTranslatedFunction;
-    bool NeedVectorPreamble = false;
+    bool NeedVectorMem = false;
     bool NeedVectorSizeChangeOps = false;
     for (Function &F : M) {
         if (F.isDeclaration()) {
@@ -295,7 +295,7 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
             } else {
                 TranslatedFunctions.push_back(*Translated);
                 HasTranslatedFunction.insert(F);
-                NeedVectorPreamble |= Translated->HasVectorTemporaries;
+                NeedVectorMem |= Translated->HasVectorTemporaries;
                 NeedVectorSizeChangeOps |= Translated->NeedVectorSizeChangeOps; 
                 OutLog << F->getName() << ": OK\n";
             }
@@ -343,12 +343,12 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
         }
     }
 
-    if (NeedVectorPreamble) {
-        emitVectorPreamble(OutSource);
+    if (NeedVectorSizeChangeOps) {
+        emitVectorSizeChangeOps(OutSource, OutHelpers, VL);
     }
 
-    if (NeedVectorSizeChangeOps) {
-        emitVectorSizeChangeOps(OutSource, OutHelpers);
+    if (NeedVectorMem) {
+        emitVectorMem(OutSource);
     }
 
     if (ForwardContext) {
