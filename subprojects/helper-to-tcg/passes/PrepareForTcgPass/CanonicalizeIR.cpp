@@ -19,8 +19,7 @@
 #include "CmdLineOptions.h"
 #include "PseudoInst.h"
 #include "llvm-compat.h"
-#include "llvm/IR/PassManager.h"
-#include "llvm/IR/User.h"
+#include "VectorLayout.hpp"
 
 #include <llvm/ADT/PostOrderIterator.h>
 #include <llvm/ADT/SmallPtrSet.h>
@@ -41,6 +40,8 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/PatternMatch.h>
 #include <llvm/Support/Casting.h>
+
+#include <algorithm> // for std::max
 
 using namespace llvm;
 using namespace PatternMatch;
@@ -76,7 +77,13 @@ static void addToEraseVectorIfUnused(EraseInstVec &InstToErase,
 
 // Forward declarations of IR transformations used in canonicalizing the IR
 static void upcastAshr(Instruction *I);
-static void convertInsertShuffleToSplat(Module &M, Instruction *I);
+static void convertInsertShuffleToSplat(EraseInstVec &InstToErase,
+                                        UsageCountMap &UsageMap, Module &M,
+                                        Instruction *I);
+
+static void
+defineVectorConstants(Module &M, const VectorLayout &VL, Instruction *I,
+                      DenseMap<Constant *, CallInst *> &Replacements);
 
 static void simplifyVecBinOpWithSplat(EraseInstVec &InstToErase,
                                       UsageCountMap &UsageMap, Module &M,
@@ -96,10 +103,11 @@ static void convertImmediateDeclCall(EraseInstVec &InstToErase, Module &M,
 static void convertUserBranchInstructions(Module &M,
                                           DominatorTreeAnalysis::Result &DT,
                                           const ExitSet &Exits, CallInst *Call);
-static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
-                                               Module &M, StoreInst *Store);
+static void convertVecStoreToPseudoInst(EraseInstVec &InstToErase, Module &M,
+                                        StoreInst *Store);
 
-void canonicalizeIR(Module &M, ModuleAnalysisManager &MAM) {
+void canonicalizeIR(Module &M, ModuleAnalysisManager &MAM,
+                    const VectorLayout &VL) {
     auto &FAM =
         MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager();
     const bool HasUserBranches = !UserPCRelBranchFunc.empty() and
@@ -125,6 +133,8 @@ void canonicalizeIR(Module &M, ModuleAnalysisManager &MAM) {
             }
         }
 
+        SmallPtrSet<Constant *, 8> ReplacedVectorConstants;
+
         // Perform a first pass over all instructions in the function and apply
         // IR transformations sequentially.  NOTE: order matters here.
         for (Instruction &I : instructions(F)) {
@@ -132,7 +142,7 @@ void canonicalizeIR(Module &M, ModuleAnalysisManager &MAM) {
                 upcastAshr(&I);
             }
 
-            convertInsertShuffleToSplat(M, &I);
+            convertInsertShuffleToSplat(InstToErase, UsageMap, M, &I);
 
             // Depends on convertInsertShuffleToSplat for @VecSplat instructions
             if (auto *BinOp = dyn_cast<BinaryOperator>(&I)) {
@@ -165,13 +175,18 @@ void canonicalizeIR(Module &M, ModuleAnalysisManager &MAM) {
             // Depends on other vector conversions performed above, needs to
             // run last
             if (auto *Store = dyn_cast<StoreInst>(&I)) {
-                convertVecStoreBitcastToPseudoInst(InstToErase, M, Store);
+                convertVecStoreToPseudoInst(InstToErase, M, Store);
             }
         }
 
         // Finally clean up instructions we need to remove manually
         for (Instruction *I : InstToErase) {
             I->eraseFromParent();
+        }
+
+        DenseMap<Constant *, CallInst *> Replacements;
+        for (Instruction &I : instructions(F)) {
+            defineVectorConstants(M, VL, &I, Replacements);
         }
     }
 }
@@ -224,19 +239,125 @@ static void upcastAshr(Instruction *I) {
 //
 //   %0 = call @VecSplat.*
 //
-static void convertInsertShuffleToSplat(Module &M, Instruction *I) {
+static void convertInsertShuffleToSplat(EraseInstVec &InstToErase,
+                                        UsageCountMap &UsageMap, Module &M,
+                                        Instruction *I) {
     Value *SplatV;
     if (match(I, compat_m_Shuffle(compat_m_InsertElt(m_Value(), m_Value(SplatV),
                                                      m_ZeroInt()),
                                   m_Value(), compat_m_ZeroMask()))) {
-
         auto *VecTy = cast<VectorType>(I->getType());
-
         IRBuilder<> Builder(I);
-        FunctionCallee Fn =
-            pseudoInstFunction(M, VecSplat, VecTy, {SplatV->getType()});
-        CallInst *Call = Builder.CreateCall(Fn, {SplatV});
-        I->replaceAllUsesWith(Call);
+        I->replaceAllUsesWith(
+            createPseudoInstCall(M, Builder, VecSplat, VecTy, {SplatV}));
+        addToEraseVectorIfUnused(InstToErase, UsageMap, I->getOperand(0));
+        InstToErase.push_back(I);
+    }
+}
+
+static void
+defineVectorConstants(Module &M, const VectorLayout &VL, Instruction *I,
+                      DenseMap<Constant *, CallInst *> &Replacements) {
+    for (size_t J = 0; J < I->getNumOperands(); ++J) {
+        Value *Op = I->getOperand(J);
+        auto *Const = dyn_cast<Constant>(Op);
+        auto *VecTy = dyn_cast<VectorType>(Op->getType());
+        if (!Const or !VecTy) {
+            // Only care about non-splatted constant vectors, skip
+            // everything else.
+            continue;
+        }
+
+        if (Replacements.count(Const)) {
+            I->setOperand(J, Replacements[Const]);
+            continue;
+        }
+
+        if (Value *Splat = Const->getSplatValue()) {
+            auto *VecTy = cast<VectorType>(Const->getType());
+            IRBuilder<> Builder(I);
+            CallInst *Call =
+                createPseudoInstCall(M, Builder, VecSplat, VecTy, {Splat});
+            I->setOperand(J, Call);
+            Replacements[Const] = Call;
+        } else {
+            // Constant non-splatted vector, attempt to combine elements
+            // to make it splattable.
+            SmallVector<uint64_t, 16> Ints;
+
+            // Copy over elements to a vector
+            const unsigned ElementCount = compat::getVectorElementCount(VecTy);
+            const unsigned ElementSize =
+                VecTy->getElementType()->getIntegerBitWidth();
+
+            for (unsigned I = 0; I < ElementCount; ++I) {
+                Constant *Element = Const->getAggregateElement(I);
+                uint64_t Value = Element->getUniqueInteger().getZExtValue();
+                Ints.push_back(Value);
+            }
+
+            // When combining adjacent elements, the maximum size supported
+            // by TCG is 64-bit.  MaxNumElements is the maximum amount of
+            // elements to attempt to merge
+            size_t PatternLen = 0;
+            const unsigned MaxNumElements = 8 * sizeof(uint64_t) / ElementSize;
+            for (unsigned N = MaxNumElements; N > 1; N /= 2) {
+                // Attempt to combine N elements by checking if the first
+                // N elements tile the vector.
+                bool Match = true;
+                for (unsigned J = 0; J < ElementCount; ++J) {
+                    if (Ints[J % N] != Ints[J]) {
+                        Match = false;
+                        break;
+                    }
+                }
+                // If tiling succeeded, break out
+                if (Match) {
+                    PatternLen = N;
+                    break;
+                }
+            }
+
+            if (PatternLen > 0) {
+                // Managed to tile vector with splattable element, compute
+                // final splattable value
+                uint64_t Column = 0;
+                for (unsigned I = 0; I < PatternLen; ++I) {
+                    // Flips the indices if lane 0 is in the most-significant bits.
+                    const size_t Index = VL.indexLane(PatternLen, 0, I);
+                    Column |= Ints[Index] << I * ElementSize;
+                }
+                IRBuilder<> Builder(I);
+                CallInst *Call = createPseudoInstCall(
+                    M, Builder, VecSplat, VecTy, {Builder.getInt64(Column)});
+                I->setOperand(J, Call);
+                Replacements[Const] = Call;
+            } else {
+                // Tiling failed, fall back to emitting an array copy from
+                // C to a gvec vector.
+                IRBuilder<> Builder(I);
+                SmallVector<Constant *, 8> Columns;
+                const size_t VectorSize = (ElementCount * (ElementSize/8) + 7);
+                const size_t ColumnCount = VectorSize / 8;
+                Columns.resize(ColumnCount);
+                for (size_t C = 0; C < ColumnCount; ++C) {
+                    uint64_t Column = 0;
+                    const size_t LanesPerColumn = 64 / ElementSize;
+                    for (size_t L = 0; L < LanesPerColumn; ++L) {
+                        const size_t Index = VL.indexLane(LanesPerColumn, C, L);
+                        Column |= Ints[Index] << (ElementSize * L);
+                    }
+                    assert(VL.BlockBytes >= 8);
+                    const size_t Size = std::min(ColumnCount, VL.BlockBytes/8);
+                    const size_t Index = VL.indexBlock(Size, C);
+                    Columns[Index] = Builder.getInt64(Column);
+                }
+                CallInst *Call = createPseudoInstCall(M, Builder, VecConstant,
+                                                      VecTy, {ConstantVector::get(Columns)});
+                I->setOperand(J, Call);
+                Replacements[Const] = Call;
+            }
+        }
     }
 }
 
@@ -278,10 +399,9 @@ static void simplifyVecBinOpWithSplat(EraseInstVec &InstToErase,
     bool ConstIsNegOne = ConstInt and ConstInt->getSExtValue() == -1;
     bool IsNot = BinOp->getOpcode() == Instruction::Xor and ConstIsNegOne;
     if (IsNot) {
-        FunctionCallee Fn = pseudoInstFunction(M, VecNot, VecTy, {VecTy});
         IRBuilder<> Builder(BinOp);
-        CallInst *Call = Builder.CreateCall(Fn, {Lhs});
-        BinOp->replaceAllUsesWith(Call);
+        BinOp->replaceAllUsesWith(
+            createPseudoInstCall(M, Builder, VecNot, VecTy, {Lhs}));
     } else {
         PseudoInst Inst;
         switch (BinOp->getOpcode()) {
@@ -331,10 +451,8 @@ static void simplifyVecBinOpWithSplat(EraseInstVec &InstToErase,
                     Builder.CreateZExt(SplatValue, Builder.getInt64Ty());
             }
         }
-        FunctionCallee Fn =
-            pseudoInstFunction(M, Inst, VecTy, {VecTy, SplatValue->getType()});
-        CallInst *Call = Builder.CreateCall(Fn, {Lhs, SplatValue});
-        BinOp->replaceAllUsesWith(Call);
+        BinOp->replaceAllUsesWith(
+            createPseudoInstCall(M, Builder, Inst, VecTy, {Lhs, SplatValue}));
     }
 
     InstToErase.push_back(BinOp);
@@ -409,12 +527,9 @@ static bool convertSelectICmpToVecBitsel(Module &M, SelectInst *Select,
     Instruction *Cmp = ICmp;
     {
         IRBuilder<> Builder(Cmp);
-        FunctionCallee Fn =
-            pseudoInstFunction(M, VecCompare, ICmpVecTy,
-                               {Builder.getInt32Ty(), ICmpVecTy, ICmpVecTy});
         ICmpInst::Predicate Pred = ICmp->getPredicate();
-        CallInst *Call = Builder.CreateCall(
-            Fn,
+        CallInst *Call = createPseudoInstCall(
+            M, Builder, VecCompare, ICmpVecTy,
             {ConstantInt::get(Builder.getInt32Ty(), Pred), ICmpOp0, ICmpOp1});
         Cmp = Call;
     }
@@ -422,30 +537,15 @@ static bool convertSelectICmpToVecBitsel(Module &M, SelectInst *Select,
     unsigned SrcWidth = ICmpVecTy->getElementType()->getIntegerBitWidth();
     unsigned DstWidth = SelectVecTy->getElementType()->getIntegerBitWidth();
 
+    IRBuilder<> Builder(Select);
     if (SrcWidth < DstWidth) {
-        IRBuilder<> Builder(Select);
-        Value *ZExt = Builder.CreateSExt(Cmp, SelectVecTy);
-        FunctionCallee Fn =
-            pseudoInstFunction(M, VecWideCondBitsel, SelectVecTy,
-                               {SelectVecTy, SelectVecTy, SelectVecTy});
-        CallInst *Call = Builder.CreateCall(Fn, {ZExt, SelectOp0, SelectOp1});
-        Select->replaceAllUsesWith(Call);
+        Cmp = cast<Instruction>(Builder.CreateSExt(Cmp, SelectVecTy));
     } else if (SrcWidth > DstWidth) {
-        IRBuilder<> Builder(Select);
-        Value *ZExt = Builder.CreateTrunc(Cmp, SelectVecTy);
-        FunctionCallee Fn =
-            pseudoInstFunction(M, VecWideCondBitsel, SelectVecTy,
-                               {SelectVecTy, SelectVecTy, SelectVecTy});
-        CallInst *Call = Builder.CreateCall(Fn, {ZExt, SelectOp0, SelectOp1});
-        Select->replaceAllUsesWith(Call);
-    } else {
-        IRBuilder<> Builder(Select);
-        FunctionCallee Fn =
-            pseudoInstFunction(M, VecWideCondBitsel, SelectVecTy,
-                               {SelectVecTy, SelectVecTy, SelectVecTy});
-        CallInst *Call = Builder.CreateCall(Fn, {Cmp, SelectOp0, SelectOp1});
-        Select->replaceAllUsesWith(Call);
+        Cmp = cast<Instruction>(Builder.CreateTrunc(Cmp, SelectVecTy));
     }
+    Select->replaceAllUsesWith(
+        createPseudoInstCall(M, Builder, VecWideCondBitsel, SelectVecTy,
+                             {Cmp, SelectOp0, SelectOp1}));
 
     return true;
 }
@@ -490,12 +590,10 @@ static bool convertSelectICmpToMovcond(Module &M, SelectInst *Select,
     }
 
     // Create @Movcond.[slt|...].* function
-    FunctionCallee Fn = pseudoInstFunction(M, Movcond, IntTy,
-                                           {IntTy, IntTy, IntTy, IntTy, IntTy});
-    CallInst *Call =
-        Builder.CreateCall(Fn, {ConstantInt::get(IntTy, Pred), ICmpOp0, ICmpOp1,
-                                SelectOp0, SelectOp1});
-    Select->replaceAllUsesWith(Call);
+    Select->replaceAllUsesWith(
+        createPseudoInstCall(M, Builder, Movcond, IntTy,
+                             {ConstantInt::get(IntTy, Pred), ICmpOp0, ICmpOp1,
+                              SelectOp0, SelectOp1}));
 
     return true;
 }
@@ -597,7 +695,6 @@ static void convertQemuLoadStoreToPseudoInst(Module &M, CallInst *Call,
 
             IRBuilder<> Builder(Call);
             Value *AddrOp = Call->getArgOperand(1);
-            IntegerType *AddrTy = cast<IntegerType>(AddrOp->getType());
             IntegerType *FlagTy = Builder.getInt8Ty();
             Value *SizeOp = ConstantInt::get(FlagTy, Size);
             Value *EndianOp = ConstantInt::get(FlagTy, Endianness);
@@ -605,18 +702,14 @@ static void convertQemuLoadStoreToPseudoInst(Module &M, CallInst *Call,
             if (IsLoad) {
                 Value *SignOp = ConstantInt::get(FlagTy, Signed);
                 IntegerType *RetTy = cast<IntegerType>(Call->getType());
-                FunctionCallee Fn = pseudoInstFunction(
-                    M, GuestLoad, RetTy, {AddrTy, FlagTy, FlagTy, FlagTy});
                 NewCall =
-                    Builder.CreateCall(Fn, {AddrOp, SignOp, SizeOp, EndianOp});
+                    createPseudoInstCall(M, Builder, GuestLoad, RetTy,
+                                         {AddrOp, SignOp, SizeOp, EndianOp});
             } else {
                 Value *ValueOp = Call->getArgOperand(2);
-                IntegerType *ValueTy = cast<IntegerType>(ValueOp->getType());
-                FunctionCallee Fn =
-                    pseudoInstFunction(M, GuestStore, Builder.getVoidTy(),
-                                       {AddrTy, ValueTy, FlagTy, FlagTy});
-                NewCall =
-                    Builder.CreateCall(Fn, {AddrOp, ValueOp, SizeOp, EndianOp});
+                NewCall = createPseudoInstCall(
+                    M, Builder, GuestStore, Builder.getVoidTy(),
+                    {AddrOp, ValueOp, SizeOp, EndianOp});
             }
             Call->replaceAllUsesWith(NewCall);
             InstToErase.push_back(Call);
@@ -641,11 +734,8 @@ static void convertExceptionCallsToPseudoInst(Module &M, CallInst *Call) {
         IRBuilder<> Builder(Call);
         Value *Op0 = Call->getArgOperand(0);
         Value *Op1 = Call->getArgOperand(1);
-        FunctionCallee Fn =
-            pseudoInstFunction(M, Exception, Builder.getVoidTy(),
-                               {Op0->getType(), Op1->getType()});
-        CallInst *NewCall = Builder.CreateCall(Fn, {Op0, Op1});
-        Call->replaceAllUsesWith(NewCall);
+        Call->replaceAllUsesWith(createPseudoInstCall(
+            M, Builder, Exception, Builder.getVoidTy(), {Op0, Op1}));
     }
 }
 
@@ -674,9 +764,8 @@ static void convertReturnAddrToPseudoInst(Module &M, CallInst *Call) {
     }
 
     IRBuilder<> Builder(PtrToInt);
-    FunctionCallee Fn = pseudoInstFunction(M, GetPC, PtrToInt->getType(), {});
-    CallInst *NewCall = Builder.CreateCall(Fn, {});
-    PtrToInt->replaceAllUsesWith(NewCall);
+    PtrToInt->replaceAllUsesWith(
+        createPseudoInstCall(M, Builder, GetPC, PtrToInt->getType(), {}));
 }
 
 // Convert QEMU exception calls
@@ -733,8 +822,10 @@ static void convertImmediateSelectAccessGlobal(EraseInstVec &InstToErase,
     Value *Offset = Call->getArgOperand(1);
     Value *Arg1Zext = Builder.CreateZExt(Arg1, Zext->getType());
     Value *Arg2Zext = Builder.CreateZExt(Arg2, Zext->getType());
-    CallInst *Access1 = Builder.CreateCall(AccessGlobalFn, {TypeIndex, Offset, Arg1Zext});
-    CallInst *Access2 = Builder.CreateCall(AccessGlobalFn, {TypeIndex, Offset, Arg2Zext});
+    CallInst *Access1 =
+        Builder.CreateCall(AccessGlobalFn, {TypeIndex, Offset, Arg1Zext});
+    CallInst *Access2 =
+        Builder.CreateCall(AccessGlobalFn, {TypeIndex, Offset, Arg2Zext});
     LoadInst *Load1 = Builder.CreateLoad(Load->getType(), Access1);
     LoadInst *Load2 = Builder.CreateLoad(Load->getType(), Access2);
     Value *NewSelect = Builder.CreateSelect(Cond, Load1, Load2);
@@ -985,14 +1076,14 @@ static PseudoInst intrinsicToStorePseudoInst(unsigned IntrinsicID) {
 // simplifies the backend.  We previously kept a map on the
 // side to propagate "vector"-ness from %3 to %4 via the store,
 // no longer!
-static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
-                                               Module &M, StoreInst *Store) {
+static void convertVecStoreToPseudoInst(EraseInstVec &InstToErase, Module &M,
+                                        StoreInst *Store) {
     Value *ValueOp = Store->getValueOperand();
     Type *ValueTy = ValueOp->getType();
     if (!ValueTy->isVectorTy()) {
         return;
     }
-    Type *PtrTy = Store->getPointerOperandType();
+
     // Ensure store and binary op. are in the same basic
     // block since the op. is moved to the store.
     bool InSameBB =
@@ -1001,7 +1092,6 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
         return;
     }
 
-    SmallVector<Type *, 3> Types;
     SmallVector<Value *, 3> Args;
     Value *PtrOp = Store->getPointerOperand();
     if (auto *BinOp = dyn_cast<BinaryOperator>(ValueOp)) {
@@ -1011,16 +1101,12 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
         // Add one to account for extra store pointer
         // argument of Vec*Store pseudo instructions.
         const uint8_t SharedArgCount = pseudoInstArgCount(NewInst) - 1;
-        Types.push_back(PtrTy);
         Args.push_back(PtrOp);
         for (unsigned I = 0; I < SharedArgCount; ++I) {
             Value *Op = Inst->getOperand(I);
-            Types.push_back(Op->getType());
             Args.push_back(Op);
         }
-        FunctionCallee Fn =
-            pseudoInstFunction(M, NewInst, Builder.getVoidTy(), Types);
-        Builder.CreateCall(Fn, Args);
+        createPseudoInstCall(M, Builder, NewInst, Builder.getVoidTy(), Args);
     } else if (auto *Call = dyn_cast<CallInst>(ValueOp)) {
         Function *F = Call->getCalledFunction();
         PseudoInst OldInst = getPseudoInstFromCall(Call);
@@ -1029,15 +1115,12 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
             // store variants
             PseudoInst NewInst = pseudoInstToStorePseudoInst(OldInst);
             IRBuilder<> Builder(Store);
-            Types.push_back(PtrTy);
             Args.push_back(PtrOp);
             for (Value *Op : Call->args()) {
-                Types.push_back(Op->getType());
                 Args.push_back(Op);
             }
-            FunctionCallee Fn =
-                pseudoInstFunction(M, NewInst, Builder.getVoidTy(), Types);
-            Builder.CreateCall(Fn, Args);
+            createPseudoInstCall(M, Builder, NewInst, Builder.getVoidTy(),
+                                 Args);
         } else if (F->isIntrinsic()) {
             Instruction *Inst = cast<Instruction>(ValueOp);
             PseudoInst NewInst =
@@ -1046,18 +1129,12 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
             // argument of Vec*Store pseudo instructions.
             const uint8_t SharedArgCount = pseudoInstArgCount(NewInst) - 1;
             IRBuilder<> Builder(Store);
-            SmallVector<Type *, 8> ArgTys;
-            SmallVector<Value *, 8> Args;
-            ArgTys.push_back(PtrTy);
             Args.push_back(PtrOp);
             for (unsigned I = 0; I < SharedArgCount; ++I) {
-                Value *Op = Inst->getOperand(I);
-                ArgTys.push_back(Op->getType());
-                Args.push_back(Op);
+                Args.push_back(Inst->getOperand(I));
             }
-            FunctionCallee Fn =
-                pseudoInstFunction(M, NewInst, Builder.getVoidTy(), ArgTys);
-            Builder.CreateCall(Fn, Args);
+            createPseudoInstCall(M, Builder, NewInst, Builder.getVoidTy(),
+                                 Args);
         }
     } else if (auto *Load = dyn_cast<LoadInst>(ValueOp)) {
         auto *VecTy = cast<VectorType>(Load->getType());
@@ -1086,23 +1163,16 @@ static void convertVecStoreBitcastToPseudoInst(EraseInstVec &InstToErase,
         assert(SharedArgCount > 0 and
                SharedArgCount <= (uint8_t)Inst->getNumOperands());
         IRBuilder<> Builder(Store);
-        SmallVector<Type *, 8> ArgTys;
         SmallVector<Value *, 8> Args;
         auto SizeTy = Type::getInt8Ty(M.getContext());
-        ArgTys.push_back(Type::getInt8Ty(M.getContext()));
-        ArgTys.push_back(PtrTy);
         Args.push_back(ConstantInt::get(
             SizeTy,
             cast<VectorType>(ValueTy)->getElementType()->getIntegerBitWidth()));
         Args.push_back(PtrOp);
         for (uint8_t I = 0; I < SharedArgCount; ++I) {
-            Value *Op = Inst->getOperand(I);
-            ArgTys.push_back(Op->getType());
-            Args.push_back(Op);
+            Args.push_back(Inst->getOperand(I));
         }
-        FunctionCallee Fn =
-            pseudoInstFunction(M, NewInst, Builder.getVoidTy(), ArgTys);
-        Builder.CreateCall(Fn, Args);
+        createPseudoInstCall(M, Builder, NewInst, Builder.getVoidTy(), Args);
     }
 
     // Remove store instruction, this ensures DCE

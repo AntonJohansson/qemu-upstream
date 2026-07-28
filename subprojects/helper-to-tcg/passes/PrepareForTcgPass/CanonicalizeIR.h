@@ -17,6 +17,8 @@
 
 #pragma once
 
-#include "llvm/IR/PassManager.h"
+#include <llvm/IR/PassManager.h>
 
-void canonicalizeIR(llvm::Module &M, llvm::ModuleAnalysisManager &MAM);
+struct VectorLayout;
+
+void canonicalizeIR(llvm::Module &M, llvm::ModuleAnalysisManager &MAM, const VectorLayout &VL);
