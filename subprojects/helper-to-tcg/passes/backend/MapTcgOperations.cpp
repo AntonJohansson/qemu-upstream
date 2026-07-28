@@ -237,70 +237,7 @@ class Mapper {
         if (ConstV and V->getType()->isVectorTy()) {
             Constant *Splat = ConstV->getSplatValue();
             if (Splat) {
-                // Constant splatted vector
-                auto It = TAD.Map.find(Splat);
-                assert(It != TAD.Map.end());
-                auto Size = TcgV::makeImmediate(
-                    Twine(vectorSizeInBytes(T)).str(), 64, 64);
-                Tcg.genVecMemset(T, It->second, Size);
             } else {
-                // Constant non-splatted vector, attempt to combine elements
-                // to make it splattable.
-                SmallVector<uint64_t, 16> Ints;
-
-                // Copy over elements to a vector
-                for (unsigned I = 0; I < T.VectorElementCount; ++I) {
-                    Constant *Element = ConstV->getAggregateElement(I);
-                    uint64_t Value = Element->getUniqueInteger().getZExtValue();
-                    Ints.push_back(Value);
-                }
-
-                // When combining adjacent elements, the maximum size supported
-                // by TCG is 64-bit.  MaxNumElements is the maximum amount of
-                // elements to attempt to merge
-                size_t PatternLen = 0;
-                unsigned MaxNumElements = 8 * sizeof(uint64_t) / T.LlvmSize;
-                for (unsigned N = MaxNumElements; N > 1; N /= 2) {
-                    // Attempt to combine N elements by checking if the first
-                    // N elements tile the vector.
-                    bool Match = true;
-                    for (unsigned J = 0; J < T.VectorElementCount; ++J) {
-                        if (Ints[J % N] != Ints[J]) {
-                            Match = false;
-                            break;
-                        }
-                    }
-                    // If tiling succeeded, break out
-                    if (Match) {
-                        PatternLen = N;
-                        break;
-                    }
-                }
-
-                if (PatternLen > 0) {
-                    // Managed to tile vector with splattable element, compute
-                    // final splattable value
-                    uint64_t Value = 0;
-                    for (unsigned I = 0; I < PatternLen; ++I) {
-                        Value |= Ints[I] << I * T.LlvmSize;
-                    }
-                    auto Splat =
-                        TcgV::makeImmediate(Twine(Value).str(), 64, 64);
-                    auto Size = TcgV::makeImmediate(
-                        Twine(vectorSizeInBytes(T)).str(), 64, 64);
-                    Tcg.genVecMemset(T, Splat, Size);
-                } else {
-                    // Tiling failed, fall back to emitting an array copy from
-                    // C to a gvec vector.
-                    SmallVector<TcgV, 16> Arr;
-                    for (unsigned I = 0; I < T.VectorElementCount; ++I) {
-                        Constant *Element = ConstV->getAggregateElement(I);
-                        auto It = TAD.Map.find(Element);
-                        assert(It != TAD.Map.end());
-                        Arr.push_back(It->second);
-                    }
-                    Tcg.genVecArrSplat(T, Arr);
-                }
             }
         }
 
@@ -331,15 +268,6 @@ class Mapper {
         }
         return Map.try_emplace(V, It->second).first->second;
     }
-};
-
-struct TranslatedFunction {
-    StringRef Name;
-    std::string Decl;
-    std::string Code;
-    std::string DispatchCode;
-    bool IsHelper;
-    bool HasVectorTemporaries;
 };
 
 static void ensureSignBitIsSet(TcgEmitter &Tcg, const TcgV &T) {
@@ -470,6 +398,13 @@ static bool translatePseudoInstCall(CEmitter &C, TcgEmitter &Tcg,
             return false;
         }
         Tcg.genVecSplat(*MaybeRes, Args[0]);
+    } break;
+    case VecConstant: {
+        Expected<TcgV> MaybeRes = mapCallReturnValue(Mapper, Call);
+        if (!MaybeRes) {
+            return false;
+        }
+        Tcg.genVecArrSplat(*MaybeRes, Args[0]);
     } break;
     case VecNot: {
         Expected<TcgV> MaybeRes = mapCallReturnValue(Mapper, Call);
