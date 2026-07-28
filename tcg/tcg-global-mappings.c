@@ -15,6 +15,7 @@
  *  along with this program; if not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "qemu/osdep.h"
 #include "tcg/tcg-global-mappings.h"
 #include "tcg/tcg-op-common.h"
 #include "tcg/tcg.h"
