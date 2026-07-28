@@ -18,8 +18,6 @@
 #ifndef TCG_GLOBAL_MAP_H
 #define TCG_GLOBAL_MAP_H
 
-#include "qemu/osdep.h"
-
 /**
  * cpu_tcg_mapping: Declarative mapping of offsets into a struct to global
  *                  TCGvs.  Parseable by LLVM-based tools.
