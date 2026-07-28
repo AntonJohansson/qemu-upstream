@@ -42,16 +42,26 @@ static std::string constantIntToStr(const ConstantInt *C) {
     SmallString<20> ResultStr;
     auto *Int = cast<ConstantInt>(C);
     const APInt Value = Int->getUniqueInteger();
-    const char *SuffixStr = "";
-    const bool Negative = Int->isNegative();
-    if (Value.ugt(UINT32_MAX) or C->getBitWidth() == 64) {
-        SuffixStr = Int->isNegative() ? "ll" : "ull";
-    }
-    if (Int->getBitWidth() == 1) {
-        ResultStr = (Value.getBoolValue()) ? "true" : "false";
-    } else {
-        bool IsMax = (Negative) ? Value.isMaxSignedValue() : Value.isMaxValue();
-        bool IsMin = Negative and Value.isMinSignedValue();
+    switch (Int->getBitWidth()) {
+    case 1: {
+        // Emit as bool
+        return (Value.getBoolValue()) ? "true" : "false";
+    };
+    case 64: {
+        // Emit hex-formatted integer as 64-bit constants often occur in vector
+        // expressions, and are way easier to read.
+        Value.toString(ResultStr, 16, false, true);
+        return Twine(ResultStr).str();
+    };
+    default: {
+        // Emit as signed integer
+        const char *SuffixStr = "";
+        if (Value.ugt(UINT32_MAX) or C->getBitWidth() == 64) {
+            SuffixStr = Int->isNegative() ? "ll" : "ull";
+        }
+        bool IsMax =
+            (Int->isNegative()) ? Value.isMaxSignedValue() : Value.isMaxValue();
+        bool IsMin = Int->isNegative() and Value.isMinSignedValue();
         unsigned Bitwidth = Value.getBitWidth();
         if (IsMax) {
             return Twine("INT").concat(Twine(Bitwidth)).concat("_MAX").str();
@@ -59,9 +69,10 @@ static std::string constantIntToStr(const ConstantInt *C) {
             return Twine("INT").concat(Twine(Bitwidth)).concat("_MIN").str();
         } else {
             Value.toString(ResultStr, 10, Value.isNegative(), true);
+            return Twine(ResultStr).concat(SuffixStr).str();
         }
     }
-    return Twine(ResultStr).concat(SuffixStr).str();
+    }
 }
 
 static Expected<TcgV> tcgvFromIntegerType(const IntegerType *IntTy) {
@@ -113,32 +124,35 @@ static Expected<TcgV> mapVectorConstant(TempAllocationData &TAD,
         return mkError("Non-constant vector");
     }
 
-    // If the value has an associated name from the debug information, use it.
-    StringRef Name = getDebugVarName(DebugInfo, V);
-
     // Create or find a TcgV
     Expected<TcgV> Tcg = tcgvFromVectorType(VecTy);
     if (!Tcg) {
         return Tcg.takeError();
     }
-    Tcg->Name = Name;
-    Tcg->HasName = !Name.empty();
 
-    // For constant vectors, make sure all individual elements are mapped
-    // Make sure all arguments being splatted are mapped
-    Constant *Splat = Const->getSplatValue();
-    if (Splat) {
-        // Map single splatted value
-        //   <32 x i32> splat (i32 255)
-        assert(mapIntegerConstant(TAD, cast<ConstantInt>(Splat)));
-    } else {
-        // Map constant elements of vector where elements differ
-        //   <32 x i32> <i32 1, i32 2, ..., i32 16>
-        for (unsigned I = 0; I < Tcg->VectorElementCount; ++I) {
-            Value *V = Const->getAggregateElement(I);
-            assert(mapIntegerConstant(TAD, cast<ConstantInt>(V)));
+    // At this point, splatted vectors should have been converted to calls to
+    // @VecSplat, to more closely match TCG and benefit from future variable
+    // assignments.
+    assert(!Const->getSplatValue());
+
+    std::string ExprStr;
+    raw_string_ostream Expr(ExprStr);
+
+    // Map constant elements of vector where elements differ
+    //   <32 x i32> <i32 1, i32 2, ..., i32 16>
+
+    Expr << "{";
+    for (unsigned I = 0; I < Tcg->VectorElementCount; ++I) {
+        ConstantInt *C = cast<ConstantInt>(Const->getAggregateElement(I));
+        Expr << constantIntToStr(C);
+        if (I < Tcg->VectorElementCount - 1) {
+            Expr << ", ";
         }
     }
+    Expr << "}";
+    Tcg->Name = ExprStr;
+    Tcg->HasName = true;
+    Tcg->ConstantExpression = true;
 
     return TAD.map(V, *Tcg);
 }
