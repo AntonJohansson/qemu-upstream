@@ -52,32 +52,24 @@ void identityMap(Module &M, Function &F) {
                 uint32_t TcgSize1 = llvmToTcgSize(LlvmSize1);
 
                 if (TcgSize0 == TcgSize1) {
-                    FunctionCallee Fn =
-                        pseudoInstFunction(M, IdentityMap, IntTy1, {IntTy0});
                     IRBuilder<> Builder(&I);
-                    CallInst *Call =
-                        Builder.CreateCall(Fn, {ZExt->getOperand(0)});
-                    ZExt->replaceAllUsesWith(Call);
+                    ZExt->replaceAllUsesWith(
+                        createPseudoInstCall(M, Builder, IdentityMap, IntTy1,
+                                             {ZExt->getOperand(0)}));
                     InstToErase.push_back(&I);
                 }
             }
         } else if (auto *Load = dyn_cast<LoadInst>(&I);
                    Load and Load->getType()->isVectorTy()) {
             Value *Ptr = Load->getPointerOperand();
-            FunctionCallee Fn = pseudoInstFunction(
-                M, IdentityMap, Load->getType(), {Ptr->getType()});
             IRBuilder<> Builder(&I);
-            CallInst *Call = Builder.CreateCall(Fn, {Ptr});
-            Load->replaceAllUsesWith(Call);
+            Load->replaceAllUsesWith(createPseudoInstCall(
+                M, Builder, IdentityMap, Load->getType(), {Ptr}));
             InstToErase.push_back(&I);
         } else if (isa<FreezeInst>(&I)) {
-            auto *IntTy0 = dyn_cast<IntegerType>(I.getOperand(0)->getType());
-            auto *IntTy1 = dyn_cast<IntegerType>(I.getType());
-            FunctionCallee Fn =
-                pseudoInstFunction(M, IdentityMap, IntTy1, {IntTy0});
             IRBuilder<> Builder(&I);
-            CallInst *Call = Builder.CreateCall(Fn, {I.getOperand(0)});
-            I.replaceAllUsesWith(Call);
+            I.replaceAllUsesWith(createPseudoInstCall(
+                M, Builder, IdentityMap, I.getType(), {I.getOperand(0)}));
             InstToErase.push_back(&I);
         }
     }
