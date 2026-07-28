@@ -28,12 +28,7 @@ RUN apt update && \
 
 RUN /usr/bin/pip3 install tomli
 
-
 RUN wget https://apt.llvm.org/llvm.sh && chmod +x llvm.sh
-#RUN ./llvm.sh 11 all
-#RUN ./llvm.sh 12 all
-#RUN ./llvm.sh 13 all
-#RUN ./llvm.sh 14 all
 RUN ./llvm.sh 15 all
 RUN ./llvm.sh 16 all
 RUN ./llvm.sh 17 all
