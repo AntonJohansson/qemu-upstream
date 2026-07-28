@@ -170,10 +170,8 @@ static void replaceGEPWithPointerMath(Module &M, Instruction *ParentInst,
         }
     }
 
-    FunctionCallee Fn = pseudoInstFunction(
-        M, PtrAdd, Gep->getType(), {PtrOp->getType(), PrevV->getType()});
-    CallInst *Call = Builder.CreateCall(Fn, {PtrOp, PrevV});
-    Gep->replaceAllUsesWith(Call);
+    Gep->replaceAllUsesWith(createPseudoInstCall(
+        M, Builder, PtrAdd, Gep->getType(), {PtrOp, PrevV}));
 }
 
 // Takes indices associated with a getelementpointer instruction and expands
@@ -188,19 +186,15 @@ static Value *replaceGEPWithGlobalAccess(Module &M, Instruction *ParentInst,
     auto *ConstBaseOffset = ConstantInt::get(IndexTy, BaseOffset);
     auto *ConstTypeIndex = ConstantInt::get(IndexTy, TypeIndex);
     if (ArrayIndex) {
-        Type *ArrayAccessTy = ArrayIndex->getType();
-        FunctionCallee Fn =
-            pseudoInstFunction(M, AccessGlobalArray, Gep->getType(),
-                               {IndexTy, IndexTy, ArrayAccessTy});
-        Call = Builder.CreateCall(
-            Fn, {ConstTypeIndex, ConstBaseOffset, ArrayIndex});
-        Gep->replaceAllUsesWith(Call);
+        Call =
+            createPseudoInstCall(M, Builder, AccessGlobalArray, Gep->getType(),
+                                 {ConstTypeIndex, ConstBaseOffset, ArrayIndex});
     } else {
-        FunctionCallee Fn = pseudoInstFunction(
-            M, AccessGlobalValue, Gep->getType(), {IndexTy, IndexTy});
-        Call = Builder.CreateCall(Fn, {ConstTypeIndex, ConstBaseOffset});
-        Gep->replaceAllUsesWith(Call);
+        Call =
+            createPseudoInstCall(M, Builder, AccessGlobalValue, Gep->getType(),
+                                 {ConstTypeIndex, ConstBaseOffset});
     }
+    Gep->replaceAllUsesWith(Call);
     return cast<Value>(Call);
 }
 
@@ -263,7 +257,8 @@ static bool transformGEP(Module &M, const TcgGlobalMap &TcgGlobals,
         const size_t Index = TypeIndexMap.lookup(Info.BaseTypeName);
 
         // Array accesses, particularly those to an array at the beginning of a
-        // mapped structs, e.g. `uint32_t v = env->gpr[40]`, might appear either as
+        // mapped structs, e.g. `uint32_t v = env->gpr[40]`, might appear either
+        // as
         //
         //   getelementptr struct.CPUArchState, ptr %0, i64 0, i64 40,
         //
