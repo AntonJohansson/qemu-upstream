@@ -59,7 +59,6 @@ static void convertICmpBrToPseudInst(LLVMContext &Context, RegionInfo &RI,
         BasicBlock *False = Br->getSuccessor(1);
 
         IRBuilder<> Builder(Br);
-        Type *Label = Type::getLabelTy(Context);
 
         // TODO(anjo): when?
         bool TrueUnreachable =
@@ -80,11 +79,9 @@ static void convertICmpBrToPseudInst(LLVMContext &Context, RegionInfo &RI,
             Predicate = ICmp->getPredicate();
         }
 
-        FunctionCallee Fn =
-            pseudoInstFunction(M, Brcond, Builder.getVoidTy(),
-                               {CmpIntTy, CmpIntTy, CmpIntTy, Label, Label});
-        CallInst *Call = Builder.CreateCall(
-            Fn, {ConstantInt::get(CmpIntTy, Predicate), Op0, Op1, True, False});
+        CallInst *Call = createPseudoInstCall(
+            M, Builder, Brcond, Builder.getVoidTy(),
+            {ConstantInt::get(CmpIntTy, Predicate), Op0, Op1, True, False});
 
         if (Fallthrough) {
             MDTuple *N = MDNode::get(Context, MDString::get(Context, ""));
