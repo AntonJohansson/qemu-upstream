@@ -141,7 +141,7 @@ PreservedAnalyses PrepareForTcgPass::run(Module &M,
     for (Function &F : M) {
         transformGEPs(M, F, ResultTcgGlobalMap, TypeIndexMap, DebugInfo);
     }
-    canonicalizeIR(M, MAM);
+    canonicalizeIR(M, MAM, VL);
     for (Function &F : M) {
         identityMap(M, F);
     }
