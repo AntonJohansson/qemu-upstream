@@ -17,20 +17,31 @@
 
 #include "TcgEmit.hpp"
 #include "CmdLineOptions.hpp"
+#include "TcgType.hpp"
 #include "VectorLayout.hpp"
 
-#include <algorithm> // For std::max
+#include <llvm/ADT/SmallString.h>
 
 using namespace llvm;
+
+// Small helper class to construct `Twine`s on the stack.
+template <size_t N> class StackTwine {
+    llvm::SmallString<N> Str;
+
+  public:
+    StackTwine() = delete;
+    StackTwine(Twine &&T) { T.toVector(Str); }
+    operator StringRef() { return Str; }
+};
 
 // Function returning a TcgV representing the current MMU index.
 // Needed for memory operations.
 static const TcgV mmuindex() {
     if (ForwardContext) {
-        return TcgV::makeImmediate("ctx->mem_idx", 32, 32);
+        return TcgV::makeImmediate("ctx->mem_idx", {T32, I32});
     } else {
         return TcgV::makeImmediate(
-            MmuIndexFunction + "(tcg_ctx->gen_tb->flags)", 32, 32);
+            MmuIndexFunction + "(tcg_ctx->gen_tb->flags)", {T32, I32});
     }
 }
 
@@ -57,15 +68,24 @@ void TcgEmitter::genVecBinaryCall(StringRef Name, int ElementSize,
         << ");\n";
 }
 
+void TcgEmitter::genVecCall(StringRef Name, llvm::ArrayRef<const TcgV> Args,
+                            const VectorSize OpSize, const VectorSize MaxSize) {
+    Out << "tcg_gen_gvec_" << Name << "(MO_" << (int)OpSize.ElementBitWidth
+        << ", ";
+    emitArgListTcg(Args.begin(), Args.end());
+    Out << ", " << OpSize.bytes() << ", " << MaxSize.bytes() << ");\n";
+    ++NumVectorInstructions;
+}
+
 const std::string TcgEmitter::getType(const TcgV &Value) {
     switch (Value.Kind) {
     case IrValue:
-        return Twine("TCGv_i").concat(Twine(Value.TcgSize)).str();
+        return Twine("TCGv_i").concat(Twine(Value.tcgBitWidth())).str();
     case IrImmediate:
-        if (Value.LlvmSize == 1) {
+        if (Value.tcgBitWidth() == 1) {
             return "bool";
         } else {
-            return C.intType(false, Value.LlvmSize);
+            return C.intType(false, Value.llvmBitWidth());
         }
     case IrPtr:
         return "TCGv_ptr";
@@ -109,17 +129,16 @@ static std::string mapBinOp(const Instruction::BinaryOps &Opcode,
                             const TcgV &Src0, const TcgV &Src1) {
     const bool IsImmediate =
         (Src0.Kind == IrImmediate or Src1.Kind == IrImmediate);
+    // TODO:
     const bool IsPtr = (Opcode == Instruction::Add and
                         (Src0.Kind == IrPtr or Src1.Kind == IrPtr));
-    assert(IsImmediate or Src0.TcgSize == Src1.TcgSize);
+    assert(IsImmediate or Src0.tcgBitWidth() == Src1.tcgBitWidth());
     std::string Expr = "";
     llvm::raw_string_ostream ExprStream(Expr);
 
     // Check for valid boolean operations if operating on a boolean
-    if (Src0.LlvmSize == 1) {
-        assert(Src1.LlvmSize == 1);
-        assert(Src0.TcgSize == 32 or Src0.TcgSize == 64);
-        assert(Src1.TcgSize == 32 or Src1.TcgSize == 64);
+    if (Src0.llvmBitWidth() == 1) {
+        assert(Src1.llvmBitWidth() == 1);
         switch (Opcode) {
         case Instruction::And:
         case Instruction::Or:
@@ -130,7 +149,6 @@ static std::string mapBinOp(const Instruction::BinaryOps &Opcode,
         }
     }
 
-    bool NeedSafe = false;
     switch (Opcode) {
     case Instruction::Add:
         ExprStream << "tcg_gen_add";
@@ -158,20 +176,16 @@ static std::string mapBinOp(const Instruction::BinaryOps &Opcode,
         break;
     case Instruction::AShr:
         ExprStream << "tcg_gen_sar";
-        NeedSafe = true;
         break;
     case Instruction::LShr:
         ExprStream << "tcg_gen_shr";
-        NeedSafe = true;
         break;
     case Instruction::Shl:
         ExprStream << "tcg_gen_shl";
-        NeedSafe = true;
         break;
     default:
         abort();
     }
-    NeedSafe = false;
 
     if (IsImmediate) {
         ExprStream << "i";
@@ -180,11 +194,7 @@ static std::string mapBinOp(const Instruction::BinaryOps &Opcode,
     if (IsPtr) {
         ExprStream << "_ptr";
     } else {
-        ExprStream << "_i" << (int)Src0.TcgSize;
-    }
-
-    if (IsImmediate and NeedSafe) {
-        ExprStream << "_safe" << (int)Src0.TcgSize;
+        ExprStream << "_i" << (int)Src0.tcgBitWidth();
     }
 
     ExprStream.flush();
@@ -242,23 +252,23 @@ void TcgEmitter::genSetLabel(const TcgV &L) {
     Out << "gen_set_label(" << getName(L) << ");\n";
 }
 
-void TcgEmitter::defineNewTemp(const TcgV &T) {
-    assert(!T.ConstantExpression);
-    if (T.Kind == IrPtrToOffset and !EmittedVectorMem) {
+void TcgEmitter::defineNewTemp(const TcgV &Tcg) {
+    assert(!Tcg.ConstantExpression);
+    if (Tcg.Kind == IrPtrToOffset and !EmittedVectorMem) {
         EmittedVectorMem = true;
         Out << "VectorMem mem = {0};\n";
     }
-    Out << getType(T) << " " << getName(T) << " = ";
-    switch (T.Kind) {
+    Out << getType(Tcg) << " " << getName(Tcg) << " = ";
+    switch (Tcg.Kind) {
     case IrValue:
-        Out << "tcg_temp_new_i" << (int)T.TcgSize << "();\n";
+        Out << "tcg_temp_new_i" << (int)Tcg.tcgBitWidth() << "();\n";
         break;
     case IrPtr:
         Out << "tcg_temp_new_ptr();\n";
         break;
     case IrPtrToOffset:
-        AllocatedVectorMemory += vectorSizeInBytes(T);
-        Out << "temp_new_gvec(&mem, " << vectorSizeInBytes(T) << ");\n";
+        AllocatedVectorMemory += Tcg.vecSize().bytes();
+        Out << "temp_new_gvec(&mem, " << Tcg.vecSize().bytes() << ");\n";
         break;
     case IrLabel:
         Out << "gen_new_label();\n";
@@ -273,113 +283,109 @@ void TcgEmitter::genBr(const TcgV &L) {
     Out << "tcg_gen_br(" << getName(L) << ");\n";
 }
 
+void TcgEmitter::genExts(const TcgV &Dst, const TcgV &Src) {
+    assertKinds({{Dst, IrValue}, {Src, IrValue}});
+    StackTwine<64> FuncStr = Twine("tcg_gen_ext") + Twine(Src.llvmBitWidth()) +
+                             "s_i" + Twine(Dst.tcgBitWidth());
+    emitCallTcg(FuncStr, {Dst, Src});
+}
+
 void TcgEmitter::genExtI32I64(const TcgV &Dst, const TcgV &Src) {
-    assert(Dst.TcgSize == 64);
-    assert(Src.TcgSize == 32);
+    assertKinds({{Dst, IrValue}, {Src, IrValue}});
     emitCallTcg("tcg_gen_ext_i32_i64", {Dst, Src});
 }
 
 void TcgEmitter::genExtrlI64I32(const TcgV &Dst, const TcgV &Src) {
-    assert(Dst.TcgSize == 32);
-    assert(Src.TcgSize == 64);
+    assertKinds({{Dst, IrValue}, {Src, IrValue}});
     emitCallTcg("tcg_gen_extrl_i64_i32", {Dst, Src});
 }
 
 void TcgEmitter::genExtuI32I64(const TcgV &Dst, const TcgV &Src) {
-    assert(Dst.TcgSize == 64);
-    assert(Src.TcgSize == 32);
+    assertKinds({{Dst, IrValue}, {Src, IrValue}});
     emitCallTcg("tcg_gen_extu_i32_i64", {Dst, Src});
 }
 
 void TcgEmitter::genExtrhI64I32(const TcgV &Dst, const TcgV &Src) {
-    assert(Dst.TcgSize == 32);
-    assert(Src.TcgSize == 64);
+    assertKinds({{Dst, IrValue}, {Src, IrValue}});
     emitCallTcg("tcg_gen_extrh_i64_i32", {Dst, Src});
 }
 
 void TcgEmitter::genExtract(bool Sign, const TcgV &Dst, const TcgV &Src,
                             const TcgV &Offset, const TcgV &Length) {
-    assert(Dst.TcgSize == Src.TcgSize);
+    assertKinds({{Dst, IrValue},
+                 {Src, IrValue | IrImmediate},
+                 {Offset, IrImmediate},
+                 {Length, IrImmediate}});
+    assert(Dst.tcgBitWidth() == Src.tcgBitWidth());
     const char *SignStr = (Sign) ? "s" : "";
-    const TcgV &MSrc = materialize(Src);
+    const TcgV MSrc = materialize(Src);
     Out << "if (" << getName(Length) << " > 0) {\n";
-    Out << "tcg_gen_" << SignStr << "extract_i" << (int)Dst.TcgSize << "(";
+    Out << "tcg_gen_" << SignStr << "extract_i" << (int)Dst.tcgBitWidth()
+        << "(";
     emitArgListTcg({Dst, MSrc, Offset, Length});
     Out << ");\n";
     Out << "}\n";
 }
 
-void TcgEmitter::genDeposit(const TcgV &Dst, const TcgV &Into, const TcgV &From,
-                            const TcgV &Offset, const TcgV &Length) {
-    assert(Dst.TcgSize == Into.TcgSize);
-    assert(Dst.TcgSize == From.TcgSize or From.Kind == IrImmediate);
+void TcgEmitter::genDeposit(const TcgV &Dst, const TcgV &Into,
+                            const TcgV &Offset, const TcgV &Length,
+                            const TcgV &From) {
+    assertKinds({{Dst, IrValue},
+                 {Into, IrValue | IrImmediate},
+                 {From, IrValue | IrImmediate},
+                 {Offset, IrImmediate},
+                 {Length, IrImmediate}});
+    assert(Dst.tcgBitWidth() == Into.tcgBitWidth());
+    assert(Dst.tcgBitWidth() == From.tcgBitWidth());
     Out << "if (" << getName(Offset) << " > 0) {\n";
-    Out << "tcg_gen_deposit_i" << (int)Dst.TcgSize << "(";
+    Out << "tcg_gen_deposit_i" << (int)Dst.tcgBitWidth() << "(";
     const TcgV MInto = materialize(Into);
-    const TcgV MLength = materialize(Length);
-    emitArgListTcg({Dst, MInto, MLength, From, Offset});
+    const TcgV MFrom = materialize(From);
+    emitArgListTcg({Dst, MInto, MFrom, Offset, Length});
     Out << ");\n";
     Out << "}\n";
 }
 
 void TcgEmitter::genPtrToValue(const TcgV &Dst, const TcgV &Src) {
-    assert(Dst.Kind == IrValue);
-    assert(Src.Kind == IrPtr);
-    if (Dst.TcgSize == 64) {
-        auto FuncStr = Twine("tcg_gen_ext_ptr_i")
-                           .concat(std::to_string(Src.TcgSize))
-                           .str();
-        emitCallTcg(FuncStr, {Dst, Src});
+    assertKinds({{Dst, IrValue}, {Src, IrPtr}});
+    if (Dst.tcgBitWidth() == 64) {
+        emitCallTcg("tcg_gen_ext_ptr_i64", {Dst, Src});
     } else {
-        auto FuncStr = Twine("tcg_gen_trunc_ptr_i")
-                           .concat(std::to_string(Src.TcgSize))
-                           .str();
-        emitCallTcg(FuncStr, {Dst, Src});
+        emitCallTcg("tcg_gen_trunc_ptr_i32", {Dst, Src});
     }
 }
 
 void TcgEmitter::genValueToPtr(const TcgV &Dst, const TcgV &Src) {
-    assert(Dst.Kind == IrPtr);
-    assert(Src.Kind == IrValue);
-    if (Src.TcgSize == 64) {
-        auto FuncStr = Twine("tcg_gen_trunc_i")
-                           .concat(Twine(Src.TcgSize))
-                           .concat("_ptr")
-                           .str();
-        emitCallTcg(FuncStr, {Dst, Src});
+    assertKinds({{Dst, IrPtr}, {Src, IrValue}});
+    if (Src.tcgBitWidth() == 64) {
+        emitCallTcg("tcg_gen_trunc_i64_ptr", {Dst, Src});
     } else {
-        auto FuncStr = Twine("tcg_gen_ext_i")
-                           .concat(Twine(Src.TcgSize))
-                           .concat("_ptr")
-                           .str();
-        emitCallTcg(FuncStr, {Dst, Src});
+        emitCallTcg("tcg_gen_trunc_i32_ptr", {Dst, Src});
     }
 }
 
-void TcgEmitter::genConcat(const TcgV &Dst, const TcgV &Src1,
-                           const TcgV &Src2) {
-    assert(Dst.TcgSize == 64);
-    assert(Src1.TcgSize == 32);
-    assert(Src2.TcgSize == 32);
-    emitCallTcg("tcg_gen_concat_i32_i64", {Dst, Src1, Src2});
+void TcgEmitter::genConcat(const TcgV &Dst, const TcgV &Src0,
+                           const TcgV &Src1) {
+    assertKinds({{Dst, IrValue}, {Src0, IrValue}, {Src1, IrValue}});
+    emitCallTcg("tcg_gen_concat_i32_i64", {Dst, Src0, Src1});
 }
 
 void TcgEmitter::genMov(const TcgV &Dst, const TcgV &Src) {
-    assert(Dst.TcgSize == Src.TcgSize);
-    Out << "tcg_gen_mov_i" << (int)Dst.TcgSize << "(" << getName(Dst) << ", "
-        << getName(Src) << ");\n";
+    assertKinds({{Dst, IrValue}, {Src, IrValue | IrImmediate}});
+    assert(Dst.tcgBitWidth() == Src.tcgBitWidth());
+    const char *ImmStr = (Src.Kind == IrImmediate) ? "i" : "";
+    Out << "tcg_gen_mov" << ImmStr << "_i" << (int)Dst.tcgBitWidth() << "("
+        << getName(Dst) << ", " << getName(Src) << ");\n";
 }
 
 void TcgEmitter::genMovPtr(const TcgV &Dst, const TcgV &Src) {
-    assert(Dst.TcgSize == Src.TcgSize);
-    assert(Dst.Kind == IrPtr);
-    assert(Src.Kind == IrPtr);
+    assertKinds({{Dst, IrPtr}, {Src, IrPtr}});
     Out << "tcg_gen_mov_ptr(" << getName(Dst) << ", " << getName(Src) << ");\n";
 }
 
 void TcgEmitter::genAddPtr(const TcgV &Dst, const TcgV &Ptr,
                            const TcgV &Offset) {
-    assert(Ptr.Kind == IrPtr);
+    assertKinds({{Dst, IrPtr}, {Ptr, IrPtr}});
     switch (Offset.Kind) {
     case IrPtrToOffset:
     case IrImmediate: {
@@ -389,9 +395,7 @@ void TcgEmitter::genAddPtr(const TcgV &Dst, const TcgV &Ptr,
         emitCallTcg("tcg_gen_add_ptr", {Dst, Ptr, Offset});
     } break;
     case IrValue: {
-        uint32_t TcgTargetPtrSize = 64;
-        auto OffsetPtr =
-            TcgV::makeTemp(TcgTargetPtrSize, TcgTargetPtrSize, IrPtr);
+        auto OffsetPtr = TcgV::makeTemp({}, IrPtr);
         defineNewTemp(OffsetPtr);
         genValueToPtr(OffsetPtr, Offset);
         emitCallTcg("tcg_gen_add_ptr", {Dst, Ptr, OffsetPtr});
@@ -407,208 +411,191 @@ void TcgEmitter::genBinOp(const TcgV &Dst, const Instruction::BinaryOps Opcode,
     emitCallTcg(OpStr, {Dst, Src0, Src1});
 }
 
-void TcgEmitter::genMovI(const TcgV &Dst, const TcgV &Src) {
-    assert(Src.Kind == IrImmediate);
-    Out << "tcg_gen_movi_i" << (int)Dst.TcgSize << "(" << getName(Dst) << ", "
-        << getName(Src) << ");\n";
-}
-
 void TcgEmitter::genMovcond(const CmpInst::Predicate &Pred, const TcgV &Ret,
                             const TcgV &C1, const TcgV &C2, const TcgV &V1,
                             const TcgV &V2) {
-    assert(Ret.TcgSize == C1.TcgSize);
-    assert(Ret.TcgSize == C2.TcgSize);
-    assert(Ret.TcgSize == V1.TcgSize);
-    assert(Ret.TcgSize == V2.TcgSize);
+    const size_t OpWidth = Ret.tcgBitWidth();
+    assert(OpWidth == C1.tcgBitWidth());
+    assert(OpWidth == C2.tcgBitWidth());
+    assert(OpWidth == V1.tcgBitWidth());
+    assert(OpWidth == V2.tcgBitWidth());
     const TcgV mC1 = materialize(C1);
     const TcgV mC2 = materialize(C2);
     const TcgV mV1 = materialize(V1);
     const TcgV mV2 = materialize(V2);
-    Out << "tcg_gen_movcond_i" << (int)Ret.TcgSize << '(' << mapPredicate(Pred)
-        << ", ";
+    Out << "tcg_gen_movcond_i" << OpWidth << '(' << mapPredicate(Pred) << ", ";
     emitArgListTcg({Ret, mC1, mC2, mV1, mV2});
     Out << ");\n";
 }
 
 void TcgEmitter::genSetcond(const CmpInst::Predicate &Pred, const TcgV &Dst,
-                            const TcgV &Op1, const TcgV &Op2) {
-    assert(Op1.TcgSize == Op2.TcgSize);
-    assert(Op1.TcgSize == Dst.TcgSize);
-    assert(Op1.TcgSize == 32 or Op1.TcgSize == 64);
-    Out << "tcg_gen_setcond_i" << (int)Dst.TcgSize << "(" << mapPredicate(Pred)
-        << ", " << getName(Dst) << ", " << getName(Op1) << ", " << getName(Op2)
-        << ");\n";
+                            const TcgV &Src0, const TcgV &Src1) {
+    assertKinds(
+        {{Dst, IrValue}, {Src0, IrValue}, {Src1, IrValue | IrImmediate}});
+    const size_t OpWidth = Dst.tcgBitWidth();
+    assert(OpWidth == Src0.tcgBitWidth());
+    assert(OpWidth == Src1.tcgBitWidth());
+    const char *ImmStr = (Src1.Kind == IrImmediate) ? "i" : "";
+    Out << "tcg_gen_setcond" << ImmStr << "_i" << OpWidth;
+    Out << "(" << mapPredicate(Pred) << ", ";
+    emitArgListTcg({Dst, Src0, Src1});
+    Out << ");\n";
 }
 
-void TcgEmitter::genSetcondI(const CmpInst::Predicate &Pred, const TcgV &Dst,
-                             const TcgV &Op1, const TcgV &Op2) {
-    assert(Op1.TcgSize == Dst.TcgSize);
-    assert(Op1.TcgSize == 32 or Op1.TcgSize == 64);
-    assert(Dst.Kind != IrImmediate && Op1.Kind != IrImmediate &&
-           Op2.Kind == IrImmediate);
-    Out << "tcg_gen_setcondi_i" << (int)Dst.TcgSize << "(" << mapPredicate(Pred)
-        << ", " << getName(Dst) << ", " << getName(Op1) << ", " << getName(Op2)
-        << ");\n";
-}
-
-void TcgEmitter::genBrcond(const CmpInst::Predicate &Pred, const TcgV &Arg1,
-                           const TcgV &Arg2, const TcgV &Label) {
-    assert(Arg1.TcgSize == Arg2.TcgSize);
-    assert(Arg1.TcgSize == 32 || Arg1.TcgSize == 64);
-    assert(Label.Kind == IrLabel);
-    if (Arg2.Kind == IrImmediate) {
-        Out << "tcg_gen_brcondi_i" << (int)Arg1.TcgSize;
-    } else {
-        Out << "tcg_gen_brcond_i" << (int)Arg1.TcgSize;
-    }
-    Out << "(" << mapPredicate(Pred) << ", " << getName(materialize(Arg1))
-        << ", " << getName(Arg2) << ", " << getName(Label) << ");\n";
+void TcgEmitter::genBrcond(const CmpInst::Predicate &Pred, const TcgV &Src0,
+                           const TcgV &Src1, const TcgV &Label) {
+    assertKinds({{Src0, IrValue | IrImmediate},
+                 {Src1, IrValue | IrImmediate},
+                 {Label, IrLabel}});
+    assert(Src0.tcgBitWidth() == Src1.tcgBitWidth());
+    const char *ImmStr = (Src1.Kind == IrImmediate) ? "i" : "";
+    Out << "tcg_gen_brcond" << ImmStr << "_i" << (int)Src0.tcgBitWidth();
+    Out << "(" << mapPredicate(Pred) << ", ";
+    emitArgListTcg({materialize(Src0), Src1, Label});
+    Out << ");\n";
 }
 
 void TcgEmitter::genGuestLoad(const TcgV &Dst, const TcgV &Ptr,
                               const char *MemOpStr) {
-    assert(Dst.Kind == IrValue);
-    assert(Ptr.Kind != IrImmediate);
-    const auto MPtr = materialize(Ptr);
-    Out << "tcg_gen_qemu_ld_i" << (int)Dst.TcgSize << "(";
-    emitArgListTcg({Dst, MPtr, mmuindex()});
+    assertKinds({{Dst, IrValue}, {Ptr, IrValue | IrImmediate}});
+    Out << "tcg_gen_qemu_ld_i" << (int)Dst.tcgBitWidth() << "(";
+    emitArgListTcg({Dst, materialize(Ptr), mmuindex()});
     Out << ", " << MemOpStr << ");\n";
 }
 
 void TcgEmitter::genGuestStore(const TcgV &Ptr, const TcgV &Src,
                                const char *MemOpStr) {
-    assert(Src.Kind == IrValue);
-    assert(Ptr.Kind != IrImmediate);
-    const auto MPtr = materialize(Ptr);
-    Out << "tcg_gen_qemu_st_i" << (int)Src.TcgSize << "(";
-    emitArgListTcg({Src, MPtr, mmuindex()});
+    assertKinds({{Ptr, IrValue | IrImmediate}, {Src, IrValue | IrImmediate}});
+    Out << "tcg_gen_qemu_st_i" << (int)Src.tcgBitWidth() << "(";
+    emitArgListTcg({materialize(Src), materialize(Ptr), mmuindex()});
     Out << ", " << MemOpStr << ");\n";
 }
 
 void TcgEmitter::genHostLoad(const TcgV &Dst, const TcgV &Ptr,
-                             uint64_t Offset) {
-    assert(Ptr.Kind == IrPtr);
-    // First output the correct tcg function for the widths of Dst
-    if (Dst.LlvmSize < Dst.TcgSize) {
-        Out << "tcg_gen_ld" << (int)Dst.LlvmSize << "u_i" << (int)Dst.TcgSize;
+                             const TcgV &Offset) {
+    assertKinds({{Dst, IrValue}, {Ptr, IrPtr}});
+    const size_t LlvmSize = Dst.llvmBitWidth();
+    const size_t TcgSize = Dst.tcgBitWidth();
+    if (LlvmSize < TcgSize) {
+        Out << "tcg_gen_ld" << LlvmSize << "u_i" << TcgSize;
     } else {
-        Out << "tcg_gen_ld_i" << (int)Dst.TcgSize;
+        Out << "tcg_gen_ld_i" << TcgSize;
     }
-    // Then emit params
-    Out << "(" << getName(Dst) << ", " << getName(Ptr) << ", " << Offset
-        << ");\n";
+    Out << "(";
+    emitArgListTcg({Dst, Ptr, Offset});
+    Out << ");\n";
 }
 
 void TcgEmitter::genHostLoadFromVec(const TcgV &Dst, const TcgV &Offset) {
-    // First output the correct tcg function for the widths of Dst
-    if (Dst.LlvmSize < Dst.TcgSize) {
-        Out << "tcg_gen_ld" << (int)Dst.LlvmSize << "u_i" << (int)Dst.TcgSize;
-    } else {
-        Out << "tcg_gen_ld_i" << (int)Dst.TcgSize;
-    }
-    // Then emit params, for the pointer argument we use the global tcg_env,
-    // as all vectors are stored in the CPU state.
-    Out << "(" << getName(Dst) << ", tcg_env" << ", " << getName(Offset)
-        << ");\n";
+    genHostLoad(Dst, getGlobalEnv(), Offset);
 }
 
-void TcgEmitter::genHostStore(const TcgV &Ptr, const TcgV &Src,
-                              uint64_t Offset) {
-    assert(Ptr.Kind == IrPtr);
-    // First output the correct tcg function for the widths of Dst
-    if (Src.LlvmSize < Src.TcgSize) {
-        Out << "tcg_gen_st" << (int)Src.LlvmSize << "_i" << (int)Src.TcgSize;
+void TcgEmitter::genHostStore(const TcgV &Ptr, const TcgV &Src) {
+    assertKinds({{Ptr, IrPtr}, {Src, IrValue | IrImmediate}});
+    const size_t LlvmSize = Src.llvmBitWidth();
+    const size_t TcgSize = Src.tcgBitWidth();
+    if (LlvmSize < TcgSize) {
+        Out << "tcg_gen_st" << LlvmSize << "_i" << TcgSize;
     } else {
-        Out << "tcg_gen_st_i" << (int)Src.TcgSize;
+        Out << "tcg_gen_st_i" << TcgSize;
     }
-    // Then emit params
-    Out << "(" << getName(Src) << ", " << getName(Ptr) << ", " << Offset
-        << ");\n";
+    Out << "(";
+    emitArgListTcg({materialize(Src), Ptr});
+    Out << ", 0);\n";
 }
 void TcgEmitter::genFunnelShl(const TcgV &Dst, const TcgV &Src0,
                               const TcgV &Src1, const TcgV &Shift) {
-    assert(Src0.TcgSize == Dst.TcgSize);
-    assert(Src1.TcgSize == Dst.TcgSize);
-    assert(Shift.TcgSize == Dst.TcgSize);
-
-    if (Dst.TcgSize == 32) {
-        auto Temp = TcgV::makeTemp(64, 64, IrValue);
+    const size_t OpWidth = Dst.tcgBitWidth();
+    assert(OpWidth == Src0.tcgBitWidth());
+    assert(OpWidth == Src1.tcgBitWidth());
+    assert(OpWidth == Shift.tcgBitWidth());
+    if (OpWidth == 32) {
+        auto Temp = TcgV::makeTemp({T64, I64}, IrValue);
         defineNewTemp(Temp);
         genConcat(Temp, Src1, Src0);
 
         if (Shift.Kind == IrImmediate) {
             genBinOp(Temp, Instruction::Shl, Temp, Shift);
         } else {
-            auto Ext = TcgV::makeTemp(64, 64, IrValue);
+            auto Ext = TcgV::makeTemp({T64, I64}, IrValue);
             defineNewTemp(Ext);
             genExtuI32I64(Ext, Shift);
             genBinOp(Temp, Instruction::Shl, Temp, Ext);
         }
 
         genExtrhI64I32(Dst, Temp);
-    } else if (Dst.TcgSize == 64) {
-        const TcgV ASrc0 = materialize(Src0);
-        const TcgV ASrc1 = materialize(Src1);
-        const TcgV AShift = materialize(Shift);
-        genCallHelper("helper_fshl_i64", {Dst, ASrc0, ASrc1, AShift});
+    } else {
+        genCallHelper(
+            "helper_fshl_i64",
+            {Dst, materialize(Src0), materialize(Src1), materialize(Shift)});
     }
 }
 
 void TcgEmitter::genBitreverse(const TcgV &Dst, const TcgV &Src) {
-    auto FuncName = Twine("helper_bitreverse")
-                        .concat(Twine((int)Dst.LlvmSize))
-                        .concat("_i")
-                        .concat(Twine((int)Src.TcgSize))
-                        .str();
+    assertKinds({{Dst, IrValue}, {Src, IrValue}});
+    StackTwine<64> FuncName = Twine("helper_bitreverse") +
+                              Twine(Dst.tcgBitWidth()) + "_i" +
+                              Twine(Src.tcgBitWidth());
     genCallHelper(FuncName, {Dst, Src});
 }
 
 void TcgEmitter::genCountLeadingZeros(const TcgV &Dst, const TcgV &Src) {
-    assert(Dst.TcgSize == Src.TcgSize);
-    Out << "tcg_gen_clzi_i" << (int)Dst.TcgSize << "(" << getName(Dst) << ", "
-        << getName(Src) << ", " << (int)Src.TcgSize << ");\n";
+    assertKinds({{Dst, IrValue}, {Src, IrValue}});
+    assert(Dst.tcgBitWidth() == Src.tcgBitWidth());
+    Out << "tcg_gen_clzi_i" << Dst.tcgBitWidth() << "(";
+    emitArgListTcg({Dst, Src});
+    Out << ", " << Src.tcgBitWidth() << ");\n";
 }
 
 void TcgEmitter::genCountTrailingZeros(const TcgV &Dst, const TcgV &Src) {
-    assert(Dst.TcgSize == Src.TcgSize);
-    Out << "tcg_gen_ctzi_i" << (int)Dst.TcgSize << "(" << getName(Dst) << ", "
-        << getName(Src) << ", " << (int)Src.TcgSize << ");\n";
+    assertKinds({{Dst, IrValue}, {Src, IrValue}});
+    assert(Dst.tcgBitWidth() == Src.tcgBitWidth());
+    Out << "tcg_gen_ctzi_i" << Dst.tcgBitWidth() << "(";
+    emitArgListTcg({Dst, Src});
+    Out << ", " << Src.tcgBitWidth() << ");\n";
 }
 
 void TcgEmitter::genCountOnes(const TcgV &Dst, const TcgV &Src) {
-    assert(Dst.TcgSize == Src.TcgSize);
-    Out << "tcg_gen_ctpop_i" << (int)Dst.TcgSize << "(" << getName(Dst) << ", "
-        << getName(Src) << ");\n";
+    assertKinds({{Dst, IrValue}, {Src, IrValue}});
+    assert(Dst.tcgBitWidth() == Src.tcgBitWidth());
+    Out << "tcg_gen_ctpop_i" << Dst.tcgBitWidth() << "(";
+    emitArgListTcg({Dst, Src});
+    Out << ");\n";
 }
 
 void TcgEmitter::genByteswap(const TcgV &Dst, const TcgV &Src) {
-    assert(Dst.TcgSize == Src.TcgSize);
-    Out << "tcg_gen_bswap" << (int)Dst.TcgSize << "_i" << (int)Src.TcgSize
-        << "(" << getName(Dst) << ", " << getName(Src) << ");\n";
+    assertKinds({{Dst, IrValue}, {Src, IrValue}});
+    assert(Dst.tcgBitWidth() == Src.tcgBitWidth());
+    Out << "tcg_gen_bswap" << Dst.llvmBitWidth() << "_i" << Src.tcgBitWidth()
+        << "(";
+    emitArgListTcg({Dst, Src});
+    Out << ");\n";
 }
 
 void TcgEmitter::genUnsignedSatSub(const TcgV &Dst, const TcgV &Src0,
                                    const TcgV &Src1) {
-    Out << "tcg_gen_ussub" << "_i" << (int)Dst.TcgSize << "(" << getName(Dst)
-        << ", " << getName(Src0) << ", " << getName(Src1) << ");\n";
+    assertKinds({{Dst, IrValue}, {Src0, IrValue}, {Src1, IrValue}});
+    const size_t OpWidth = Dst.tcgBitWidth();
+    assert(OpWidth == Src0.tcgBitWidth());
+    assert(OpWidth == Src1.tcgBitWidth());
+    Out << "tcg_gen_ussub_i" << OpWidth << "(";
+    emitArgListTcg({Dst, Src0, Src1});
+    Out << ");\n";
 }
 
-inline TcgVKind opKind(const TcgV &Dst, const TcgV &Src) {
+inline TcgKind opKind(const TcgV &Dst, const TcgV &Src) {
     return (Dst.Kind == IrPtr) ? Src.Kind : Dst.Kind;
 }
 
 void TcgEmitter::genVecBinOpStr(StringRef Op, const TcgV &Dst, const TcgV &Src0,
                                 const TcgV &Src1) {
-    // Use the first source operand to deduce operation size,
-    // second argument might be an immediate, and destination
-    // is of pointer type.
-    assert(opKind(Dst, Src0) == IrPtrToOffset);
-    const uint32_t VectorSizeInBytes = vectorSizeInBytes(Src0);
-    Out << "tcg_gen_gvec_";
-    Out << Op;
-    Out << "(MO_" << (int)Src0.LlvmSize << ", " << getName(Dst) << ", "
-        << getName(Src0) << ", " << getName(Src1) << ", " << VectorSizeInBytes
-        << ", " << VectorSizeInBytes << ");\n";
+    assertKinds({{Dst, IrPtr | IrPtrToOffset},
+                 {Src0, IrPtrToOffset},
+                 {Src1, IrPtrToOffset | IrValue | IrImmediate}});
+    const VectorSize Size = Src0.vecSize();
+    Out << "tcg_gen_gvec_" << Op << "(MO_" << (int)Size.ElementBitWidth << ", ";
+    emitArgListTcg({Dst, Src0, Src1});
+    Out << ", " << Size.bytes() << ", " << Size.bytes() << ");\n";
     // Track number of vector operations
     ++NumVectorInstructions;
 }
@@ -634,72 +621,43 @@ void TcgEmitter::genVecUnsignedSatSub(const TcgV &Dst, const TcgV &Src0,
     genVecBinOpStr("ussub", Dst, Src0, Src1);
 }
 
-void TcgEmitter::genVecSignedMax(const TcgV &Dst, const TcgV &Src0,
-                                 const TcgV &Src1) {
-    switch (opKind(Dst, Src0)) {
+void TcgEmitter::genVecOrScalarBinOp(StringRef Op, const TcgV &Dst,
+                                     const TcgV &Src0, const TcgV &Src1) {
+    assertKinds({{Dst, IrValue | IrPtrToOffset},
+                 {Src0, IrValue | IrPtrToOffset | IrImmediate},
+                 {Src1, IrValue | IrPtrToOffset | IrImmediate}});
+    switch (Dst.Kind) {
     case IrValue: {
-        const TcgV MSrc0 = materialize(Src0);
-        const TcgV MSrc1 = materialize(Src1);
-        Out << "tcg_gen_smax_i" << (int)Dst.TcgSize << "(" << getName(Dst)
-            << ", " << getName(MSrc0) << ", " << getName(MSrc1) << ");\n";
+        Out << "tcg_gen_" << Op << "_i" << Dst.tcgBitWidth() << "(";
+        emitArgListTcg({Dst, materialize(Src0), materialize(Src1)});
+        Out << ");\n";
     } break;
     case IrPtrToOffset: {
-        genVecBinOpStr("smax", Dst, Src0, Src1);
+        genVecBinOpStr(Op, Dst, Src0, Src1);
     } break;
     default:
         abort();
     }
+}
+
+void TcgEmitter::genVecSignedMax(const TcgV &Dst, const TcgV &Src0,
+                                 const TcgV &Src1) {
+    genVecOrScalarBinOp("smax", Dst, Src0, Src1);
 }
 
 void TcgEmitter::genVecUnsignedMax(const TcgV &Dst, const TcgV &Src0,
                                    const TcgV &Src1) {
-    switch (opKind(Dst, Src0)) {
-    case IrValue: {
-        const TcgV MSrc0 = materialize(Src0);
-        const TcgV MSrc1 = materialize(Src1);
-        Out << "tcg_gen_umax_i" << (int)Dst.TcgSize << "(" << getName(Dst)
-            << ", " << getName(MSrc0) << ", " << getName(MSrc1) << ");\n";
-    } break;
-    case IrPtrToOffset: {
-        genVecBinOpStr("umax", Dst, Src0, Src1);
-    } break;
-    default:
-        abort();
-    }
+    genVecOrScalarBinOp("umax", Dst, Src0, Src1);
 }
 
 void TcgEmitter::genVecSignedMin(const TcgV &Dst, const TcgV &Src0,
                                  const TcgV &Src1) {
-    switch (opKind(Dst, Src0)) {
-    case IrValue: {
-        const TcgV MSrc0 = materialize(Src0);
-        const TcgV MSrc1 = materialize(Src1);
-        Out << "tcg_gen_smin_i" << (int)Dst.TcgSize << "(" << getName(Dst)
-            << ", " << getName(MSrc0) << ", " << getName(MSrc1) << ");\n";
-    } break;
-    case IrPtrToOffset: {
-        genVecBinOpStr("smin", Dst, Src0, Src1);
-    } break;
-    default:
-        abort();
-    }
+    genVecOrScalarBinOp("smin", Dst, Src0, Src1);
 }
 
 void TcgEmitter::genVecUnsignedMin(const TcgV &Dst, const TcgV &Src0,
                                    const TcgV &Src1) {
-    switch (opKind(Dst, Src0)) {
-    case IrValue: {
-        const TcgV MSrc0 = materialize(Src0);
-        const TcgV MSrc1 = materialize(Src1);
-        Out << "tcg_gen_umin_i" << (int)Dst.TcgSize << "(" << getName(Dst)
-            << ", " << getName(MSrc0) << ", " << getName(MSrc1) << ");\n";
-    } break;
-    case IrPtrToOffset: {
-        genVecBinOpStr("umin", Dst, Src0, Src1);
-    } break;
-    default:
-        assert(false);
-    }
+    genVecOrScalarBinOp("umin", Dst, Src0, Src1);
 }
 
 void TcgEmitter::genVecMemcpy(const TcgV &Dst, const TcgV &Src,
@@ -709,17 +667,20 @@ void TcgEmitter::genVecMemcpy(const TcgV &Dst, const TcgV &Src,
 
 void TcgEmitter::genVecMemset(const TcgV &Dst, const TcgV &Src,
                               const TcgV &Size) {
+    assertKinds({{Dst, IrPtrToOffset},
+                 {Src, IrValue | IrImmediate},
+                 {Size, IrImmediate}});
     switch (Src.Kind) {
     case IrValue:
-        Out << "tcg_gen_gvec_dup_i" << (int)Src.TcgSize << "(MO_"
-            << (int)Src.LlvmSize << ", " << getName(Dst) << ", "
-            << getName(Size) << ", " << getName(Size) << ", " << getName(Src)
-            << ");\n";
+        Out << "tcg_gen_gvec_dup_i" << Src.tcgBitWidth() << "(MO_"
+            << Src.llvmBitWidth() << ", ";
+        emitArgListTcg({Dst, Size, Size, Src});
+        Out << ");\n";
         break;
     case IrImmediate:
-        Out << "tcg_gen_gvec_dup_imm" << "(MO_" << (int)Src.LlvmSize << ", "
-            << getName(Dst) << ", " << getName(Size) << ", " << getName(Size)
-            << ", " << getName(Src) << ");\n";
+        Out << "tcg_gen_gvec_dup_imm" << "(MO_" << Src.llvmBitWidth() << ", ";
+        emitArgListTcg({Dst, Size, Size, Src});
+        Out << ");\n";
         break;
     default:
         abort();
@@ -729,73 +690,71 @@ void TcgEmitter::genVecMemset(const TcgV &Dst, const TcgV &Src,
 }
 
 void TcgEmitter::genVecSplat(const TcgV &Dst, const TcgV &Src) {
-    const uint32_t VectorSizeInBytes = vectorSizeInBytes(Dst);
-    const auto Size =
-        TcgV::makeImmediate(Twine(VectorSizeInBytes).str(), 64, 64);
+    const size_t Bytes = Dst.vecSize().bytes();
+    const auto Size = TcgV::makeImmediate(Twine(Bytes).str(), {T64, I64});
     genVecMemset(Dst, Src, Size);
 }
 
 void TcgEmitter::genVecArrSplat(const TcgV &Dst, const TcgV &Src) {
-    const uint32_t SrcSize = vectorSizeInBytes(Src);
-    const uint32_t DstSize = vectorSizeInBytes(Dst);
+    assert(Src.ConstantExpression);
+    const VectorSize SrcSize = Src.vecSize();
+    const VectorSize DstSize = Dst.vecSize();
     const std::string DstName = getName(Dst);
     // NOTE: We are emitting static constant arrays of `uint64_t[]` with the
     // purpose of initializing vectors to these constants using
     // `tcg_gen_gvec_mov_var()`.  This should be equivalent to a vectorized load
     // from a constant pointer into the read-only section of the binary, into a
-    // guest vector.  If this is problematic we'll have resort to adding
+    // guest vector.  If this is problematic we'll have
+    // resubprojects/helper-to-tcg/passes/backend/TcgEmit.hsort to adding
     // constant vector storage to `env` if needed.
     const std::string ArrData = Twine(DstName).concat("_data").str();
-    Out << "static const " << C.intType(false, Src.LlvmSize) << " " << ArrData
-        << "[] = " << getName(Src) << ";\n";
-    Out << "tcg_gen_gvec_mov_var(MO_" << (int)Src.LlvmSize << ", "
+    Out << "static const " << C.intType(false, SrcSize.ElementBitWidth) << " "
+        << ArrData << "[] = " << getName(Src) << ";\n";
+    Out << "tcg_gen_gvec_mov_var(MO_" << (int)SrcSize.ElementBitWidth << ", "
         << getName(getGlobalEnv()) << ", " << DstName << ", tcg_constant_ptr("
-        << ArrData << "), 0, " << SrcSize << ", " << DstSize << ");\n";
+        << ArrData << "), 0, " << SrcSize.bytes() << ", " << DstSize.bytes()
+        << ");\n";
     // Track number of vector operations
     ++NumVectorInstructions;
 }
 
 void TcgEmitter::genVecBitsel(const TcgV &Dst, const TcgV &Cond,
                               const TcgV &Src0, const TcgV &Src1) {
-    const uint32_t VectorSizeInBytes = vectorSizeInBytes(Src0);
-    Out << "tcg_gen_gvec_bitsel(" << "MO_" << (int)Src0.LlvmSize << ", "
-        << getName(Dst) << ", " << getName(Cond) << ", " << getName(Src0)
-        << ", " << getName(Src1) << ", " << VectorSizeInBytes << ", "
-        << VectorSizeInBytes << ");\n";
-    // Track number of vector operations
-    ++NumVectorInstructions;
+    assertKinds({{Dst, IrPtrToOffset},
+                 {Cond, IrPtrToOffset},
+                 {Src0, IrPtrToOffset},
+                 {Src1, IrPtrToOffset}});
+    genVecCall("bitsel", {Dst, Cond, Src0, Src1}, Src0.vecSize(),
+               Src0.vecSize());
 }
 
 void TcgEmitter::genVecCmp(const TcgV &Dst, const CmpInst::Predicate &Pred,
                            const TcgV &Src0, const TcgV &Src1) {
+    assertKinds(
+        {{Dst, IrPtrToOffset}, {Src0, IrPtrToOffset}, {Src1, IrPtrToOffset}});
     // NOTE: Return type of a LLVM vector compare is `<128 x i1>`, here the
     // operand type is taken as the return type similar to how `icmp` is
     // mapped.
-    const uint32_t VectorSizeInBytes = vectorSizeInBytes(Dst);
+    const VectorSize Size = Src0.vecSize();
     Out << "tcg_gen_gvec_cmp(" << mapPredicate(Pred) << ", " << "MO_"
-        << (int)Src0.LlvmSize << ", " << getName(Dst) << ", " << getName(Src0)
-        << ", " << getName(Src1) << ", " << VectorSizeInBytes << ", "
-        << VectorSizeInBytes << ");\n";
+        << (int)Size.ElementBitWidth << ", " << getName(Dst) << ", "
+        << getName(Src0) << ", " << getName(Src1) << ", " << Size.bytes()
+        << ", " << Size.bytes() << ");\n";
     // Track number of vector operations
     ++NumVectorInstructions;
 }
 
 void TcgEmitter::genAbs(const TcgV &Dst, const TcgV &Src) {
-    assert(Dst.Kind == Src.Kind);
-    assert(Dst.TcgSize == Src.TcgSize);
+    assertKinds(
+        {{Dst, IrValue | IrPtrToOffset}, {Src, IrValue | IrPtrToOffset}});
     switch (Dst.Kind) {
     case IrValue: {
         const auto FuncStr =
-            Twine("tcg_gen_abs_i").concat(Twine(Src.TcgSize)).str();
+            Twine("tcg_gen_abs_i").concat(Twine(Src.tcgBitWidth())).str();
         emitCallTcg(FuncStr, {Dst, Src});
     } break;
     case IrPtrToOffset: {
-        auto VectorSize = Dst.LlvmSize * Dst.VectorElementCount / 8;
-        Out << "tcg_gen_gvec_abs(" << "MO_" << (int)Src.LlvmSize << ", "
-            << getName(Dst) << ", " << getName(Src) << ", " << VectorSize
-            << ", " << VectorSize << ");\n";
-        // Track number of vector operations
-        ++NumVectorInstructions;
+        genVecCall("abs", {Dst, Src}, Src.vecSize(), Dst.vecSize());
     } break;
     default:
         abort();
@@ -803,20 +762,17 @@ void TcgEmitter::genAbs(const TcgV &Dst, const TcgV &Src) {
 }
 
 void TcgEmitter::genVecNot(const TcgV &Dst, const TcgV &Src) {
-    const uint32_t VectorSize = Dst.LlvmSize * Dst.VectorElementCount / 8;
-    Out << "tcg_gen_gvec_not(MO_" << (int)Src.LlvmSize << ", " << getName(Dst)
-        << ", " << getName(Src) << ", " << VectorSize << ", " << VectorSize
-        << ");\n";
-    // Track number of vector operations
-    ++NumVectorInstructions;
+    assertKinds({{Dst, IrPtrToOffset}, {Src, IrPtrToOffset}});
+    genVecCall("not", {Dst, Src}, Dst.vecSize(), Dst.vecSize());
 }
 
 void TcgEmitter::genVecSizeChange(StringRef Name, uint8_t DstElementBits,
                                   const TcgV &Dst, const TcgV &Src) {
-    auto SrcSize = vectorSizeInBytes(Src);
-    Out << "gen_vec_" << Name << "_" << (int)Src.LlvmSize << "_"
+    assertKinds({{Dst, IrPtrToOffset}, {Src, IrPtrToOffset}});
+    const VectorSize Size = Src.vecSize();
+    Out << "gen_vec_" << Name << "_" << (int)Size.ElementBitWidth << "_"
         << (int)DstElementBits << "(" << getName(Dst) << ", " << getName(Src)
-        << ", " << SrcSize << ");\n";
+        << ", " << Size.bytes() << ");\n";
     // Track number of vector operations
     ++NumVectorInstructions;
     // Indicates definitions of gen_helper_vec_[zext|trunc_sext] need to be
@@ -839,8 +795,8 @@ void TcgEmitter::genVecZext(uint8_t DstElementBits, const TcgV &Dst,
     genVecSizeChange("zext", DstElementBits, Dst, Src);
 }
 
-static inline size_t roundToMultiple(size_t x, size_t multiple) {
-    return multiple * ((x + multiple - 1) / multiple);
+static inline size_t roundToMultiple(size_t X, size_t Multiple) {
+    return Multiple * ((X + Multiple - 1) / Multiple);
 }
 
 std::string CEmitter::intType(bool Signed, uint8_t LlvmSize) {
@@ -956,12 +912,14 @@ std::string CEmitter::mapBinOp(const Instruction::BinaryOps &Opcode,
     llvm::raw_string_ostream ExprStream(Expr);
     ExprStream << "(";
     if (CastSrc0 != CastNone) {
-        ExprStream << "(" << intType(CastSrc0 == CastSigned, Src0.LlvmSize)
+        ExprStream << "("
+                   << intType(CastSrc0 == CastSigned, Src0.llvmBitWidth())
                    << ") ";
     }
     ExprStream << getName(Src0) << " " << Op << " ";
     if (CastSrc1 != CastNone) {
-        ExprStream << "(" << intType(CastSrc1 == CastSigned, Src1.LlvmSize)
+        ExprStream << "("
+                   << intType(CastSrc1 == CastSigned, Src1.llvmBitWidth())
                    << ") ";
     }
     ExprStream << getName(Src1) << ")";
@@ -970,32 +928,30 @@ std::string CEmitter::mapBinOp(const Instruction::BinaryOps &Opcode,
     return Expr;
 }
 
-void CEmitter::ifcond(const CmpInst::Predicate &Pred, const TcgV &Arg1,
-                      const TcgV &Arg2) {
-    Out << "if (" << getName(Arg1) << " " << mapCPredicate(Pred) << " "
-        << getName(Arg2) << ") {\n";
-}
-
-void CEmitter::ptrAdd(TcgV &Dst, const TcgV &Ptr, const TcgV &Offset) {
+// TODO:
+TcgV CEmitter::ptrAdd(const TcgV &Ptr, const TcgV &Offset) {
     assert(Offset.Kind == IrImmediate);
     switch (Ptr.Kind) {
     case IrImmediate: {
         std::string Expr = "";
         llvm::raw_string_ostream ExprStream(Expr);
-        ExprStream << "(" << intType(false, Ptr.TcgSize) << " *) ((uintptr_t) "
-                   << getName(Ptr) << " + " << getName(Offset) << ")";
+        ExprStream << "(" << intType(false, Ptr.tcgBitWidth())
+                   << " *) ((uintptr_t) " << getName(Ptr) << " + "
+                   << getName(Offset) << ")";
         ExprStream.flush();
-        Dst = TcgV::makeImmediate(Expr, Ptr.TcgSize, Ptr.LlvmSize);
-    } break;
+        return TcgV::makeImmediate(Expr, Ptr.intSize());
+    };
     case IrPtrToOffset: {
         std::string Expr = "";
         llvm::raw_string_ostream ExprStream(Expr);
         ExprStream << "(" << getName(Ptr) << " + " << getName(Offset) << ")";
         ExprStream.flush();
+        TcgV Dst = Ptr;
         Dst.Kind = IrPtrToOffset;
         Dst.Name = Expr;
         Dst.ConstantExpression = true;
-    } break;
+        return Dst;
+    };
     default:
         abort();
     }
@@ -1008,13 +964,13 @@ TcgV CEmitter::ternary(const TcgV &Cond, const TcgV &True, const TcgV &False) {
     ExprStream << "(" << getName(Cond) << " ? " << getName(True) << " : "
                << getName(False) << ")";
     ExprStream.flush();
-    return TcgV::makeImmediate(Expr, True.TcgSize, True.LlvmSize);
+    return TcgV::makeConstantExpression(Expr, True.intSize(), True.Kind);
 }
 
-TcgV CEmitter::deref(const TcgV &Ptr, uint32_t LlvmSize, uint32_t TcgSize) {
+TcgV CEmitter::deref(const TcgV &Ptr, ValueSize Size) {
     assert(Ptr.Kind == IrImmediate);
     std::string Expr = Twine("*").concat(getName(Ptr)).str();
-    return TcgV::makeImmediate(Expr, TcgSize, LlvmSize);
+    return TcgV::makeImmediate(Expr, Size);
 }
 
 TcgV CEmitter::compare(const CmpInst::Predicate &Pred, const TcgV &Lhs,
@@ -1022,35 +978,36 @@ TcgV CEmitter::compare(const CmpInst::Predicate &Pred, const TcgV &Lhs,
     assert(Lhs.Kind == IrImmediate and Rhs.Kind == IrImmediate);
     const bool NeedsCast = predicateNeedsSignCast(Pred);
     const std::string LhsCast =
-        (NeedsCast) ? "(" + intType(true, Lhs.LlvmSize) + ")" : "";
+        (NeedsCast) ? "(" + intType(true, Lhs.llvmBitWidth()) + ")" : "";
     const std::string RhsCast =
-        (NeedsCast) ? "(" + intType(true, Rhs.LlvmSize) + ")" : "";
+        (NeedsCast) ? "(" + intType(true, Rhs.llvmBitWidth()) + ")" : "";
     std::string Expr = "";
     llvm::raw_string_ostream ExprStream(Expr);
     ExprStream << "(" << LhsCast << getName(Lhs) << " " << mapCPredicate(Pred)
                << " " << RhsCast << getName(Rhs) << ")";
     ExprStream.flush();
-    return TcgV::makeImmediate(Expr, Lhs.TcgSize, 1);
+    return TcgV::makeImmediate(Expr, Lhs.intSize());
 }
 
-TcgV CEmitter::extend(bool Signed, const TcgV &V, uint32_t LlvmSize,
-                      uint32_t TcgSize) {
+TcgV CEmitter::extend(bool Signed, const TcgV &V, ValueSize Size) {
     assert(V.Kind == IrImmediate or
            (V.ConstantExpression and V.Kind == IrValue));
     std::string Expr = "";
     llvm::raw_string_ostream ExprStream(Expr);
-    ExprStream << "((" << intType(Signed, LlvmSize) << ") ("
-               << intType(Signed, V.LlvmSize) << ") " << getName(V) << ")";
+    ExprStream << "((" << intType(Signed, Size.LlvmBitWidth) << ") ("
+               << intType(Signed, V.llvmBitWidth()) << ") " << getName(V)
+               << ")";
     ExprStream.flush();
-    return TcgV::makeImmediate(Expr, TcgSize, LlvmSize);
+    return TcgV::makeImmediate(Expr, Size);
 }
 
 TcgV CEmitter::binop(Instruction::BinaryOps Opcode, const TcgV &Src0,
                      const TcgV &Src1) {
     std::string Op = mapBinOp(Opcode, Src0, Src1);
-    uint32_t LargestLlvmSize = std::max(Src0.LlvmSize, Src1.LlvmSize);
-    uint32_t LargestTcgSize = llvmToTcgSize(LargestLlvmSize);
-    return TcgV::makeImmediate(Op, LargestTcgSize, LargestLlvmSize);
+    ValueSize LargestSize = (Src0.llvmBitWidth() > Src1.llvmBitWidth())
+                                ? Src0.intSize()
+                                : Src1.intSize();
+    return TcgV::makeImmediate(Op, LargestSize);
 }
 
 void emitVectorMem(raw_ostream &Out) {

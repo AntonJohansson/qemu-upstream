@@ -42,7 +42,7 @@ class CEmitter;
 struct VectorLayout;
 
 inline std::string getName(const TcgV &V) {
-    if (V.HasName or V.ConstantExpression) {
+    if (!V.Name.empty() or V.ConstantExpression) {
         return V.Name;
     } else {
         switch (V.Kind) {
@@ -76,6 +76,8 @@ class TcgEmitter {
                          const TcgV &Src, const TcgV &Size);
     void genVecBinaryCall(StringRef Name, int ElementSize, const TcgV &Dst,
                           const TcgV &Src0, const TcgV &Src1, size_t Size);
+    void genVecCall(StringRef Name, llvm::ArrayRef<const TcgV> Args,
+                    const VectorSize OpSize, const VectorSize MaxSize);
     void genVecSizeChange(StringRef Name, uint8_t DstElementBits,
                           const TcgV &Dst, const TcgV &Src);
 
@@ -92,11 +94,11 @@ class TcgEmitter {
     }
 
     const TcgV getGlobalEnv() {
-        return TcgV::makeConstantExpression("tcg_env", 0, 0, IrPtr);
+        return TcgV::makeConstantExpression("tcg_env", {}, IrPtr);
     }
 
     const TcgV getDisasContext() {
-        return TcgV::makeConstantExpression("ctx", 0, 0, IrPtr);
+        return TcgV::makeConstantExpression("ctx", {}, IrPtr);
     }
 
     // String representation of types
@@ -108,13 +110,12 @@ class TcgEmitter {
         }
         TcgV M = Value;
         M.Name = Twine("tcg_constant_i")
-                     .concat(Twine((int)Value.TcgSize))
+                     .concat(Twine((int)Value.tcgBitWidth()))
                      .concat("(")
                      .concat(getName(Value))
                      .concat(")")
                      .str();
         M.Kind = IrValue;
-        M.HasName = true;
         return M;
     }
 
@@ -162,13 +163,12 @@ class TcgEmitter {
         emitArgListTcg(Args.begin(), Args.end());
     }
 
-    inline void emitCall(const StringRef &S,
+    inline void emitCall(const StringRef S,
                          const std::initializer_list<StringRef> Args) {
         emitCall(S, Args.begin(), Args.end());
     }
 
-    inline void emitCallTcg(const StringRef &S,
-                            std::initializer_list<TcgV> Args) {
+    inline void emitCallTcg(StringRef S, std::initializer_list<TcgV> Args) {
         emitCallTcg(S, Args.begin(), Args.end());
     }
 
@@ -199,6 +199,7 @@ class TcgEmitter {
 
     void genBr(const TcgV &L);
 
+    void genExts(const TcgV &Dst, const TcgV &Src);
     void genExtI32I64(const TcgV &Dst, const TcgV &Src);
     void genExtrlI64I32(const TcgV &Dst, const TcgV &Src);
     void genExtuI32I64(const TcgV &Dst, const TcgV &Src);
@@ -217,23 +218,19 @@ class TcgEmitter {
     void genAddPtr(const TcgV &Dst, const TcgV &Ptr, const TcgV &Offset);
     void genBinOp(const TcgV &Dst, const Instruction::BinaryOps Opcode,
                   const TcgV &Src0, const TcgV &Src1);
-    void genMovI(const TcgV &Dst, const TcgV &Src);
-
     void genMovcond(const CmpInst::Predicate &Pred, const TcgV &Ret,
                     const TcgV &C1, const TcgV &C2, const TcgV &V1,
                     const TcgV &V2);
     void genSetcond(const CmpInst::Predicate &Pred, const TcgV &Dst,
                     const TcgV &Op1, const TcgV &Op2);
-    void genSetcondI(const CmpInst::Predicate &Pred, const TcgV &Dst,
-                     const TcgV &Op1, const TcgV &Op2);
     void genBrcond(const CmpInst::Predicate &Pred, const TcgV &Arg1,
                    const TcgV &Arg2, const TcgV &Label);
 
     void genGuestLoad(const TcgV &Dst, const TcgV &Ptr, const char *MemOpStr);
     void genGuestStore(const TcgV &Ptr, const TcgV &Src, const char *MemOpStr);
-    void genHostLoad(const TcgV &Dst, const TcgV &Ptr, uint64_t Offset);
+    void genHostLoad(const TcgV &Dst, const TcgV &Ptr, const TcgV &Offset);
     void genHostLoadFromVec(const TcgV &Dst, const TcgV &Offset);
-    void genHostStore(const TcgV &Ptr, const TcgV &Src, uint64_t Offset);
+    void genHostStore(const TcgV &Ptr, const TcgV &Src);
 
     void genFunnelShl(const TcgV &Dst, const TcgV &Src0, const TcgV &Src1,
                       const TcgV &Shift);
@@ -250,6 +247,8 @@ class TcgEmitter {
                         const TcgV &Src1);
     void genVecBinOp(const Instruction::BinaryOps Opcode, const TcgV &Dst,
                      const TcgV &Src0, const TcgV &Src1);
+    void genVecOrScalarBinOp(StringRef Op, const TcgV &Dst, const TcgV &Src0,
+                             const TcgV &Src1);
     void genVecSignedSatAdd(const TcgV &Dst, const TcgV &Src0,
                             const TcgV &Src1);
     void genVecSignedSatSub(const TcgV &Dst, const TcgV &Src0,
@@ -275,30 +274,26 @@ class TcgEmitter {
 };
 
 class CEmitter {
-    raw_ostream &Out;
-
     std::string mapBinOp(const Instruction::BinaryOps &Opcode, const TcgV &Src0,
                          const TcgV &Src1);
 
   public:
-    CEmitter(raw_ostream &Out) : Out(Out) {}
+    CEmitter() {}
 
     std::string intType(bool Signed, uint8_t LlvmSize);
-    void ptrAdd(TcgV &Dst, const TcgV &Ptr, const TcgV &Offset);
-    void ifcond(const CmpInst::Predicate &Pred, const TcgV &Arg1,
-                const TcgV &Arg2);
+    TcgV ptrAdd(const TcgV &Ptr, const TcgV &Offset);
     TcgV ternary(const TcgV &Cond, const TcgV &True, const TcgV &False);
-    TcgV deref(const TcgV &Ptr, uint32_t LlvmSize, uint32_t TcgSize);
+    TcgV deref(const TcgV &Ptr, ValueSize Size);
     TcgV compare(const CmpInst::Predicate &Pred, const TcgV &Src0,
                  const TcgV &Src1);
-    TcgV extend(bool Signed, const TcgV &V, uint32_t LlvmSize,
-                uint32_t TcgSize);
+    TcgV extend(bool Signed, const TcgV &V, ValueSize Size);
     TcgV binop(Instruction::BinaryOps Opcode, const TcgV &Src0,
                const TcgV &Src1);
 };
 
 void emitVectorMem(raw_ostream &Out);
-void emitVectorSizeChangeOps(raw_ostream &OutSource, raw_ostream &OutHeader, const VectorLayout &VL);
+void emitVectorSizeChangeOps(raw_ostream &OutSource, raw_ostream &OutHeader,
+                             const VectorLayout &VL);
 
 inline void emitHelperGen(raw_ostream &Out, StringRef Name, Type *ReturnTy,
                           llvm::ArrayRef<Type *> ArgTys) {
