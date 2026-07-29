@@ -19,10 +19,10 @@
 #include "CmdLineOptions.hpp"
 #include "DebugInfo.hpp"
 #include "Error.hpp"
+#include "LinearizeBlocks.hpp"
 #include "TcgEmit.hpp"
 #include "TcgType.hpp"
 #include "ValueMapping.hpp"
-#include "LinearizeBlocks.hpp"
 
 #include <llvm/ADT/PostOrderIterator.h>
 #include <llvm/ADT/SmallBitVector.h>
@@ -49,7 +49,8 @@ struct TranslatedFunction {
     std::string DispatchCode;
     bool IsHelper;
     bool HasVectorTemporaries;
-    bool NeedVectorSizeChangeOps;;
+    bool NeedVectorSizeChangeOps;
+    ;
 };
 
 static Expected<TranslatedFunction>
@@ -78,8 +79,8 @@ translateFunction(const Function *F, const LinearBlocks &Blocks,
 
     std::string Body;
     raw_string_ostream Out(Body);
-    CEmitter C(Out);
-    TcgEmitter Tcg(Out, C);
+    CEmitter CE;
+    TcgEmitter TE(Out, CE);
     TempAllocationData TAD;
 
     // Following block of function calls make up the majority of the backend,
@@ -92,7 +93,7 @@ translateFunction(const Function *F, const LinearBlocks &Blocks,
 
         // Make a forward pass over the IR, and propagate constant expressions
         // forward, assigning them to values in `TempAllocationData`.
-        if (auto Err = propagateConstantExpressions(C, *F, Blocks, Annotations,
+        if (auto Err = propagateConstantExpressions(CE, *F, Blocks, Annotations,
                                                     DebugInfo, TcgGlobals, TAD);
             Err) {
             return Err;
@@ -102,7 +103,7 @@ translateFunction(const Function *F, const LinearBlocks &Blocks,
         // non-constant expressions, attempt to reuse created temporaries.
         // Mapped temporaries are stored in `TempAllocationData`.
         if (auto Err = allocateTemporaries(*F, Blocks, Annotations, DebugInfo,
-                                           C, TcgGlobals, TAD);
+                                           CE, TcgGlobals, TAD);
             Err) {
             return Err;
         }
@@ -110,9 +111,8 @@ translateFunction(const Function *F, const LinearBlocks &Blocks,
         // At this point all `Value`s in the function have been mapped to either
         // a temporary or a constant expression, with the exception of labels.
         // Make a forward pass over the IR and emit the final TCG operations.
-        if (auto Err =
-                mapTcgOperations(F, Blocks, TcgGlobals, Annotations, DebugInfo,
-                                 HasTranslatedFunction, TAD, Tcg, C);
+        if (auto Err = mapTcgOperations(F, Blocks, TcgGlobals, Annotations,
+                                        HasTranslatedFunction, TAD, TE, CE);
             Err) {
             return Err;
         }
@@ -154,11 +154,11 @@ translateFunction(const Function *F, const LinearBlocks &Blocks,
 
     auto CArgIt = CArgs.begin();
     if (CArgIt != CArgs.end()) {
-        HeaderWriter << Tcg.getType(*CArgIt) << ' ' << getName(*CArgIt);
+        HeaderWriter << TE.getType(*CArgIt) << ' ' << getName(*CArgIt);
         ++CArgIt;
     }
     while (CArgIt != CArgs.end()) {
-        HeaderWriter << ", " << Tcg.getType(*CArgIt) << ' ' << getName(*CArgIt);
+        HeaderWriter << ", " << TE.getType(*CArgIt) << ' ' << getName(*CArgIt);
         ++CArgIt;
     }
 
@@ -175,7 +175,7 @@ translateFunction(const Function *F, const LinearBlocks &Blocks,
                 switch (CArgs[i].Kind) {
                 case IrValue:
                 case IrImmediate:
-                    DispatchWriter << "TCGv_i" << CArgs[i].TcgSize;
+                    DispatchWriter << "TCGv_i" << CArgs[i].tcgBitWidth();
                     break;
                 case IrPtr:
                     DispatchWriter << "TCGv_ptr";
@@ -193,8 +193,8 @@ translateFunction(const Function *F, const LinearBlocks &Blocks,
                     DispatchWriter << ", ";
                 }
                 if (CArgs[i].Kind == IrImmediate) {
-                    DispatchWriter << "tcgv_i" << CArgs[i].TcgSize << "_temp("
-                                   << getName(CArgs[i]) << ")->val";
+                    DispatchWriter << "tcgv_i" << CArgs[i].tcgBitWidth()
+                                   << "_temp(" << getName(CArgs[i]) << ")->val";
                 } else {
                     DispatchWriter << getName(CArgs[i]);
                 }
@@ -215,22 +215,22 @@ translateFunction(const Function *F, const LinearBlocks &Blocks,
     HeaderWriter << ';';
 
     if (MaxVectorTempBytes > 0 and
-        Tcg.allocatedVectorMemory() > MaxVectorTempBytes) {
+        TE.allocatedVectorMemory() > MaxVectorTempBytes) {
         return mkError(formatv("Uses too much vector memory: {0} > {1}",
-                               Tcg.allocatedVectorMemory(), MaxVectorTempBytes)
+                               TE.allocatedVectorMemory(), MaxVectorTempBytes)
                            .str());
     }
 
     if (MaxVectorInstructions > 0 and
-        Tcg.numVectorInstructions() > MaxVectorInstructions) {
+        TE.numVectorInstructions() > MaxVectorInstructions) {
         return mkError(formatv("Uses too many vector instructions: {0} > {1}",
-                               Tcg.numVectorInstructions(),
+                               TE.numVectorInstructions(),
                                MaxVectorInstructions)
                            .str());
     }
 
-    TF.HasVectorTemporaries = (Tcg.allocatedVectorMemory() > 0);
-    TF.NeedVectorSizeChangeOps = Tcg.NeedVectorSizeChangeOps;
+    TF.HasVectorTemporaries = (TE.allocatedVectorMemory() > 0);
+    TF.NeedVectorSizeChangeOps = TE.NeedVectorSizeChangeOps;
 
     HeaderWriter.flush();
     DispatchWriter.flush();
@@ -296,7 +296,7 @@ PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
                 TranslatedFunctions.push_back(*Translated);
                 HasTranslatedFunction.insert(F);
                 NeedVectorMem |= Translated->HasVectorTemporaries;
-                NeedVectorSizeChangeOps |= Translated->NeedVectorSizeChangeOps; 
+                NeedVectorSizeChangeOps |= Translated->NeedVectorSizeChangeOps;
                 OutLog << F->getName() << ": OK\n";
             }
         }
