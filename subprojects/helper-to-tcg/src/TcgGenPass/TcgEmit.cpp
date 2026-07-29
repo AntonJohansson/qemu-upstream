@@ -337,7 +337,7 @@ void TcgEmitter::genDeposit(const TcgV &Dst, const TcgV &Into,
                  {Length, IrImmediate}});
     assert(Dst.tcgBitWidth() == Into.tcgBitWidth());
     assert(Dst.tcgBitWidth() == From.tcgBitWidth());
-    Out << "if (" << getName(Offset) << " > 0) {\n";
+    Out << "if (" << getName(Length) << " > 0) {\n";
     Out << "tcg_gen_deposit_i" << (int)Dst.tcgBitWidth() << "(";
     const TcgV MInto = materialize(Into);
     const TcgV MFrom = materialize(From);
