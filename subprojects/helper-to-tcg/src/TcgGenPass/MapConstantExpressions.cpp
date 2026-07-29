@@ -20,10 +20,9 @@
 #include "DebugInfo.hpp"
 #include "Error.hpp"
 #include "PseudoInst.hpp"
-#include "TcgGlobalMap.hpp"
 #include "TcgEmit.hpp"
+#include "TcgGlobalMap.hpp"
 #include "TcgType.hpp"
-#include "LlvmCompat.hpp"
 
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
@@ -73,44 +72,15 @@ static std::string constantIntToStr(const ConstantInt *C) {
     }
 }
 
-static Expected<TcgV> tcgvFromIntegerType(const IntegerType *IntTy) {
-    const uint32_t LlvmSize = IntTy->getBitWidth();
-    if (LlvmSize > 64) {
-        return mkError("Bit widths > 64 are not supported: ");
-    }
-    return TcgV::makeTemp(llvmToTcgSize(LlvmSize), LlvmSize, IrValue);
-}
-
-static Expected<TcgV> tcgvFromVectorType(const VectorType *VecTy) {
-    auto *IntTy = cast<IntegerType>(VecTy->getElementType());
-    const uint32_t ElementCount = compat::getVectorElementCount(VecTy);
-    const uint32_t ElementWidth = IntTy->getBitWidth();
-    // Only support vector elements of size 8,16,32,64.
-    if (ElementWidth == 1) {
-        return mkError("Invalid vector width");
-    }
-    const uint32_t VectorWidth = ElementCount * ElementWidth;
-    return TcgV::makeVector(VectorWidth, ElementWidth, ElementCount);
-}
-
-static Expected<TcgV> tcgvFromType(const Type *Ty) {
-    if (auto IntTy = dyn_cast<IntegerType>(Ty)) {
-        return tcgvFromIntegerType(IntTy);
-    } else if (auto *VecTy = dyn_cast<VectorType>(Ty)) {
-        return tcgvFromVectorType(VecTy);
-    }
-    return mkError("Unhandled type");
-}
-
 static Expected<TcgV> mapIntegerConstant(TempAllocationData &TAD,
                                          const ConstantInt *V) {
-    auto Tcg = tcgvFromIntegerType(cast<IntegerType>(V->getType()));
-    if (!Tcg) {
-        return Tcg.takeError();
+    auto Size = ValueSize::fromLlvmType(cast<IntegerType>(V->getType()));
+    if (!Size) {
+        return Size.takeError();
     }
-    Tcg->Name = constantIntToStr(V);
-    Tcg->Kind = IrImmediate;
-    return TAD.map(V, *Tcg);
+    auto Tcg = TcgV::makeTemp(*Size, IrImmediate);
+    Tcg.Name = constantIntToStr(V);
+    return TAD.map(V, Tcg);
 }
 
 static Expected<TcgV> mapVectorConstant(TempAllocationData &TAD,
@@ -122,11 +92,11 @@ static Expected<TcgV> mapVectorConstant(TempAllocationData &TAD,
         return mkError("Non-constant vector");
     }
 
-    // Create or find a TcgV
-    Expected<TcgV> Tcg = tcgvFromVectorType(VecTy);
-    if (!Tcg) {
-        return Tcg.takeError();
+    auto Size = VectorSize::fromLlvmType(VecTy);
+    if (!Size) {
+        return Size.takeError();
     }
+    auto Tcg = TcgV::makeVector(*Size);
 
     // At this point, splatted vectors should have been converted to calls to
     // @VecSplat, to more closely match TCG and benefit from future variable
@@ -140,19 +110,18 @@ static Expected<TcgV> mapVectorConstant(TempAllocationData &TAD,
     //   <32 x i32> <i32 1, i32 2, ..., i32 16>
 
     Expr << "{";
-    for (unsigned I = 0; I < Tcg->VectorElementCount; ++I) {
+    for (unsigned I = 0; I < Size->ElementCount; ++I) {
         ConstantInt *C = cast<ConstantInt>(Const->getAggregateElement(I));
         Expr << constantIntToStr(C);
-        if (I < Tcg->VectorElementCount - 1) {
+        if (I < Size->ElementCount - 1) {
             Expr << ", ";
         }
     }
     Expr << "}";
-    Tcg->Name = ExprStr;
-    Tcg->HasName = true;
-    Tcg->ConstantExpression = true;
+    Tcg.Name = ExprStr;
+    Tcg.ConstantExpression = true;
 
-    return TAD.map(V, *Tcg);
+    return TAD.map(V, Tcg);
 }
 
 // Given a LLVM value, assigns a TcgV by type (integer, pointer, vector).  If
@@ -213,29 +182,18 @@ Error propagateConstantExpressions(CEmitter &C, const Function &F,
             }
 
             switch (I.getOpcode()) {
-            case Instruction::SExt: {
-                auto SExt = cast<SExtInst>(&I);
-                if (!SExt->getDestTy()->isIntegerTy()) {
-                    continue;
-                }
-                auto ResLlvmSize = SExt->getDestTy()->getIntegerBitWidth();
-                if (ResLlvmSize > 64) {
-                    return mkError("Bit widths > 64 are not supported: ");
-                }
-                TAD.Map[&I] = C.extend(true, Ops[0], ResLlvmSize,
-                                       llvmToTcgSize(ResLlvmSize));
-            } break;
+            case Instruction::SExt:
             case Instruction::ZExt: {
-                auto ZExt = cast<ZExtInst>(&I);
-                if (!ZExt->getDestTy()->isIntegerTy()) {
+                auto *IntTy = dyn_cast<IntegerType>(I.getType());
+                if (!IntTy) {
                     continue;
                 }
-                auto ResLlvmSize = ZExt->getDestTy()->getIntegerBitWidth();
-                if (ResLlvmSize > 64) {
-                    return mkError("Bit widths > 64 are not supported: ");
+                auto Size = ValueSize::fromLlvmType(IntTy);
+                if (!Size) {
+                    return Size.takeError();
                 }
-                TAD.Map[&I] = C.extend(false, Ops[0], ResLlvmSize,
-                                       llvmToTcgSize(ResLlvmSize));
+                bool Signed = (I.getOpcode() == Instruction::SExt);
+                TAD.Map[&I] = C.extend(Signed, Ops[0], *Size);
             } break;
             case Instruction::Trunc: {
                 auto Trunc = cast<TruncInst>(&I);
@@ -280,31 +238,42 @@ Error propagateConstantExpressions(CEmitter &C, const Function &F,
                     if (It != AnnotationMap.end() and
                         It->second.isSet(
                             FunctionAnnotation::ReturnsImmediate)) {
-                        auto Tcg = tcgvFromIntegerType(IntTy);
-                        if (!Tcg) {
-                            return Tcg.takeError();
+                        auto Size = ValueSize::fromLlvmType(IntTy);
+                        if (!Size) {
+                            return Size.takeError();
                         }
-                        Tcg->Name = getDebugVarName(DebugInfo, Call);
-                        Tcg->Kind = IrImmediate;
-                        TAD.Map[Call] = *Tcg;
+                        auto Tcg = TcgV::makeTemp(*Size, IrImmediate);
+                        Tcg.Name = getDebugVarName(DebugInfo, Call);
+                        Tcg.Kind = IrImmediate;
+                        TAD.Map[Call] = Tcg;
                         continue;
                     }
                 }
 
                 switch (getPseudoInstFromCall(Call)) {
                 case IdentityMap: {
-                    Expected<TcgV> Ret = tcgvFromType(RetTy);
-                    if (!Ret) {
-                        return Ret.takeError();
+                    TcgV Tcg;
+                    if (auto *IntTy = dyn_cast<IntegerType>(RetTy)) {
+                        auto Size = ValueSize::fromLlvmType(IntTy);
+                        if (!Size) {
+                            return Size.takeError();
+                        }
+                        Tcg = TcgV::makeTemp(*Size, IrValue);
+                    } else if (auto *VecTy = dyn_cast<VectorType>(RetTy)) {
+                        auto Size = VectorSize::fromLlvmType(VecTy);
+                        if (!Size) {
+                            return Size.takeError();
+                        }
+                        Tcg = TcgV::makeVector(*Size);
+                    } else {
+                        abort();
                     }
-                    Ret->ConstantExpression = true;
-                    Ret->Name = Ops[0].Name;
-                    TAD.Map[&I] = *Ret;
+                    Tcg.ConstantExpression = true;
+                    Tcg.Name = Ops[0].Name;
+                    TAD.Map[&I] = Tcg;
                 } break;
                 case PtrAdd: {
-                    TcgV Ret = Ops[0];
-                    C.ptrAdd(Ret, Ops[0], Ops[1]);
-                    TAD.Map[&I] = Ret;
+                    TAD.Map[&I] = C.ptrAdd(Ops[0], Ops[1]);
                 } break;
                 case Movcond: {
                     auto LlvmPred = static_cast<ICmpInst::Predicate>(
@@ -329,7 +298,7 @@ Error propagateConstantExpressions(CEmitter &C, const Function &F,
                     }
                     auto Code = Global.Code.str() + "[" + getName(Ops[2]) + "]";
                     TAD.Map[&I] = TcgV::makeConstantExpression(
-                        Code, llvmToTcgSize(Global.Size), Global.Size, IrValue);
+                        Code, *ValueSize::fromBitWidth(Global.Size), IrValue);
                 } break;
                 case AccessGlobalValue: {
                     const uint64_t TypeIndex =
@@ -343,8 +312,8 @@ Error propagateConstantExpressions(CEmitter &C, const Function &F,
                     assert(It != TcgGlobals[TypeIndex].end());
                     const TcgGlobal Global = It->second;
                     TAD.Map[&I] = TcgV::makeConstantExpression(
-                        Global.Code.str(), llvmToTcgSize(Global.Size),
-                        Global.Size, IrValue);
+                        Global.Code.str(),
+                        *ValueSize::fromBitWidth(Global.Size), IrValue);
                 } break;
                 default:
                     continue;
