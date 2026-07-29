@@ -106,6 +106,5 @@ llvm::Error allocateTemporaries(const llvm::Function &F,
 llvm::Error mapTcgOperations(
     const llvm::Function *F, const LinearBlocks &Blocks,
     const TcgGlobalMap &TcgGlobals, const AnnotationMapTy &AnnotationMap,
-    const DebugInfoMapTy &DebugInfo,
     const llvm::SmallPtrSet<llvm::Function *, 16> HasTranslatedFunction,
     const TempAllocationData &TAD, TcgEmitter &Tcg, CEmitter &C);
