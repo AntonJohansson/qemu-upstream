@@ -15,6 +15,7 @@
 //  along with this program; if not, see <http://www.gnu.org/licenses/>.
 //
 
+#include "DebugInfo.hpp"
 #include "ValueMapping.hpp"
 
 #include "CmdLineOptions.hpp"
@@ -59,12 +60,29 @@ using namespace llvm;
 // find a free element will be small.
 using FreeListVector = SmallVector<TcgV, 8>;
 
-// Finds the first TcgV in FreeList with a matching TcgSize and Kind
-// Iterates over the FreeList to find a TcgV with matching TcgSize and Kind
-static TcgV findFreeTcgV(FreeListVector &FreeList, uint32_t TcgSize,
-                         TcgVKind Kind) {
+// Finds the first `TcgV` in `FreeList` with a matching `TcgBitWidth` and
+// `Kind`.
+static TcgV findFreeTcgV(FreeListVector &FreeList, TcgSize Size, TcgKind Kind) {
     for (size_t i = 0; i < FreeList.size(); ++i) {
-        if (FreeList[i].TcgSize == TcgSize and FreeList[i].Kind == Kind) {
+        if (Kind != FreeList[i].Kind) {
+            continue;
+        }
+        bool Matches = false;
+        switch (Kind) {
+        case IrPtrToOffset:
+            Matches = Size.Vec.bytes() == FreeList[i].Size.Vec.bytes();
+            break;
+        case IrValue:
+        case IrImmediate:
+            Matches = Size.Val.TcgBitWidth == FreeList[i].Size.Val.TcgBitWidth;
+            break;
+        case IrPtr:
+            Matches = true;
+            break;
+        default:
+            continue;
+        }
+        if (Matches) {
             TcgV Tcg = FreeList[i];
             // Swap-remove
             FreeList[i] = FreeList.back();
@@ -102,9 +120,9 @@ static Expected<TcgV> mapInteger(TempAllocationData &TAD,
                                  uint32_t flags) {
     auto *Ty = cast<IntegerType>(V->getType());
 
-    uint32_t LlvmSize = Ty->getBitWidth();
-    if (LlvmSize > 64) {
-        return mkError("Bit widths > 64 are not supported: ", V);
+    auto Size = ValueSize::fromLlvmType(Ty);
+    if (!Size) {
+        return Size.takeError();
     }
 
     // If the value has an associated name from the debug information, use it
@@ -114,88 +132,76 @@ static Expected<TcgV> mapInteger(TempAllocationData &TAD,
     }
 
     if ((flags & ForceNewValue) != 0) {
-        uint32_t TcgSize = llvmToTcgSize(LlvmSize);
-        auto Tcg = TcgV::makeTemp(TcgSize, LlvmSize, IrValue);
+        auto Tcg = TcgV::makeTemp(*Size, IrValue);
         Tcg.Name = Name;
-        Tcg.HasName = !Name.empty();
         return TAD.map(V, Tcg);
     } else {
         // Non-constant integer
-        uint32_t TcgSize = 0;
-        // TODO(anjo): Hacky
+
+        // TODO: This is rather hacky and should be widened in an earlier pass.
         if (auto *ICmp = dyn_cast<ICmpInst>(V)) {
-            // icmp's return i1's and are used as either 32-bit or 64-bit TCGv
-            // in QEMU.  Assume the TcgSize from operands.
-            assert(LlvmSize == 1);
+            // `icmp` return `i1`s and are used as either 32-bit or 64-bit TCG
+            // value in QEMU.  Assume the size from operands, otherwise all
+            // returned values are 32 bits in size, causing a mismatch with TCG.
+            assert(Size->LlvmBitWidth == 1);
             auto *IntTy0 =
                 dyn_cast<IntegerType>(ICmp->getOperand(0)->getType());
             if (!IntTy0) {
                 return mkError("Icmp on non-integer type");
             }
-            TcgSize = llvmToTcgSize(IntTy0->getBitWidth());
-        } else {
-            // Normal integer, get the TcgSize from the LlvmSize as for
-            // constants
-            TcgSize = llvmToTcgSize(LlvmSize);
+            auto Size0 = ValueSize::fromLlvmType(IntTy0);
+            if (!Size0) {
+                return Size.takeError();
+            }
+            Size->TcgBitWidth = Size0->TcgBitWidth;
         }
 
-        TcgV Tcg = findFreeTcgV(FreeList, TcgSize, IrValue);
+        TcgV Tcg = findFreeTcgV(FreeList, {.Val = *Size}, IrValue);
         if (Tcg.Kind != IrInvalid) {
-            // Found a TcgV of the corresponding TcgSize, update LlvmSize
-            Tcg.LlvmSize = LlvmSize;
+            // Found a `TcgV` of the corresponding TCG size, update LLVM size.
+            Tcg.Size.Val.LlvmBitWidth = Size->LlvmBitWidth;
             return TAD.map(V, Tcg);
         } else {
             // Otherwise, create a new value
-            auto Tcg = TcgV::makeTemp(TcgSize, LlvmSize, IrValue);
+            auto Tcg = TcgV::makeTemp(*Size, IrValue);
             Tcg.Name = Name;
-            Tcg.HasName = !Name.empty();
             return TAD.map(V, Tcg);
         }
     }
 }
 
-// Given an vector LLVM value assign it to a TcgV, either by creating a new
-// one or finding a suitable one on the FreeList.  Special care is taken to
+// Given an vector LLVM value assign it to a `TcgV`, either by creating a new
+// one or finding a suitable one on the `FreeList`.  Special care is taken to
 // map individual elements of constant vectors.
 static Expected<TcgV> mapVector(TempAllocationData &TAD,
                                 const AnnotationMapTy &Annotations,
                                 const DebugInfoMapTy &DebugInfo,
                                 FreeListVector &FreeList, const Value *V,
                                 VectorType *VecTy, uint32_t flags) {
-    auto *IntTy = dyn_cast<IntegerType>(VecTy->getElementType());
-    if (!IntTy) {
-        return mkError("Vectors of non-integer element type not supported!\n");
-    }
-    uint32_t ElementCount = compat::getVectorElementCount(VecTy);
-    uint32_t ElementWidth = IntTy->getBitWidth();
-
-    if (ElementWidth == 1) {
-        return mkError("Invalid vector width");
+    auto Size = VectorSize::fromLlvmType(VecTy);
+    if (!Size) {
+        return Size.takeError();
     }
 
-    // If the value has an associated name from the debug information, use it
-    StringRef Name{};
-    if (auto It = DebugInfo.find(V); It != DebugInfo.end()) {
-        Name = It->second.VarName;
-    }
+    StringRef Name = getDebugVarName(DebugInfo, V);
 
+    // TODO: Hacky, avoids comparison results being `<N x i1>` which doesn't map
+    // nicely to TCG, obtain size from argument instead.
     if (auto *ICmp = dyn_cast<ICmpInst>(V)) {
         auto *VecTy = cast<VectorType>(ICmp->getOperand(0)->getType());
-        auto *IntTy = cast<IntegerType>(VecTy->getElementType());
-        ElementWidth = IntTy->getBitWidth();
+        Size = VectorSize::fromLlvmType(VecTy);
+        if (!Size) {
+            return Size.takeError();
+        }
     }
 
-    uint32_t VectorWidth = ElementCount * ElementWidth;
-
-    // Create or find a TcgV
-    TcgV Tcg = findFreeTcgV(FreeList, VectorWidth, IrPtrToOffset);
+    // Create or find a `TcgV`
+    TcgV Tcg = findFreeTcgV(FreeList, {.Vec = *Size}, IrPtrToOffset);
     if (Tcg.Kind != IrInvalid) {
-        Tcg.LlvmSize = ElementWidth;
-        Tcg.VectorElementCount = ElementCount;
+        Tcg.Size.Vec = *Size;
     } else {
-        Tcg = TcgV::makeVector(VectorWidth, ElementWidth, ElementCount);
+        Tcg = TcgV::makeVector(*Size);
         Tcg.Name = Name;
-        Tcg.HasName = !Name.empty();
     }
 
     return TAD.map(V, Tcg);
@@ -222,31 +228,28 @@ static Expected<TcgV> mapPointer(TempAllocationData &TAD,
             return mkError("alloca with unsupported type: ", V);
         }
 
-        const uint32_t LlvmBitWidth = IntTy->getBitWidth();
-        if (LlvmBitWidth > 64) {
-            return mkError("alloca with unsupported size: ", V);
+        auto Size = ValueSize::fromLlvmType(IntTy);
+        if (!Size) {
+            return Size.takeError();
         }
-        const uint32_t TcgBitWidth = llvmToTcgSize(LlvmBitWidth);
 
-        // find or create a new IrValue
-        TcgV Tcg = findFreeTcgV(FreeList, TcgBitWidth, IrValue);
+        // find or create a new `IrValue`
+        TcgV Tcg = findFreeTcgV(FreeList, {.Val = *Size}, IrValue);
         if (Tcg.Kind != IrInvalid) {
             return TAD.map(V, Tcg);
         } else {
-            auto Tcg = TcgV::makeTemp(TcgBitWidth, LlvmBitWidth, IrValue);
+            auto Tcg = TcgV::makeTemp(*Size, IrValue);
             Tcg.Name = Name;
-            Tcg.HasName = !Name.empty();
             return TAD.map(V, Tcg);
         }
     } else {
         // Otherwise, find or create a new IrPtr of the target pointer size
-        TcgV Tcg = findFreeTcgV(FreeList, 0, IrPtr);
+        TcgV Tcg = findFreeTcgV(FreeList, {}, IrPtr);
         if (Tcg.Kind != IrInvalid) {
             return TAD.map(V, Tcg);
         } else {
-            auto Tcg = TcgV::makeTemp(0, 0, IrPtr);
+            auto Tcg = TcgV::makeTemp({}, IrPtr);
             Tcg.Name = Name;
-            Tcg.HasName = !Name.empty();
             return TAD.map(V, Tcg);
         }
     }
@@ -402,9 +405,12 @@ Error allocateTemporaries(const Function &F, const LinearBlocks &Blocks,
     assert(isa<IntegerType>(RetTy) or RetTy->isVoidTy());
     // Map integer return values
     if (auto IntTy = dyn_cast<IntegerType>(RetTy)) {
+        auto Size = ValueSize::fromLlvmType(IntTy);
+        if (!Size) {
+            return Size.takeError();
+        }
         TAD.flags |= ReturnsValue;
-        TAD.ReturnValue = TcgV::makeTemp(llvmToTcgSize(IntTy->getBitWidth()),
-                                         IntTy->getBitWidth(), IrValue);
+        TAD.ReturnValue = TcgV::makeTemp(*Size, IrValue);
     }
 
     // Skip mov's to return value if possible, results of previous
@@ -489,19 +495,17 @@ Error allocateTemporaries(const Function &F, const LinearBlocks &Blocks,
                         assert(Tcg);
 
                         TcgV Propagated = Tcg.get();
-                        Propagated.LlvmSize = Original.LlvmSize;
-                        Propagated.VectorElementCount =
-                            Original.VectorElementCount;
-                        if (Original.Kind == IrPtrToOffset and
-                            (Tcg.get().Kind == IrPtrToOffset or
-                             Tcg.get().Kind == IrPtr)) {
-                            Propagated.TcgSize = Original.TcgSize;
-                        }
-                        if (Original.Kind == IrPtrToOffset and
-                            Tcg.get().Kind == IrPtr) {
+                        // If we're identity mapped to an argument we might
+                        // lose vector information if we propagate forward
+                        // blindly, ensure vector type remains, likewise for
+                        // scalar we might bit width.
+                        if (Original.Kind == IrPtrToOffset) {
                             Propagated.Kind = IrPtrToOffset;
+                            Propagated.Size = Original.Size;
+                        } else {
+                            Propagated.Size.Val.LlvmBitWidth =
+                                Original.Size.Val.LlvmBitWidth;
                         }
-
                         TAD.Map[cast<Value>(&I)] = Propagated;
 
                         LLVM_DEBUG({
@@ -516,14 +520,13 @@ Error allocateTemporaries(const Function &F, const LinearBlocks &Blocks,
                         LLVM_DEBUG(dbgs() << " (forward)\n");
                         // Propagate back
                         TcgV Propagated = It->second;
-                        // if (Propagated.Kind == IrPtrToOffset and
-                        //     TAD.Map.find(Arg) != TAD.Map.end()) {
-                        //     Propagated.
-                        // }
-                        //  TODO(anjo): Nasty
+                        // TODO:
                         if (auto *IntTy =
                                 dyn_cast<IntegerType>(Arg->getType())) {
-                            Propagated.LlvmSize = IntTy->getBitWidth();
+                            auto NewSize = ValueSize::fromLlvmType(IntTy);
+                            assert(NewSize);
+                            Propagated.Size.Val.LlvmBitWidth =
+                                Original.Size.Val.LlvmBitWidth;
                         }
                         TAD.Map[Arg] = Propagated;
 
@@ -574,10 +577,7 @@ Error allocateTemporaries(const Function &F, const LinearBlocks &Blocks,
 
                 LLVM_DEBUG({
                     dbgs() << "    Arg: " << *V << "\n";
-                    dbgs() << "    Ret: " << Tcg.get().Id << "\n";
-                    dbgs() << "      Tcg: " << Tcg.get().TcgSize << "\n";
-                    dbgs() << "      Llvm: " << (int)Tcg.get().LlvmSize << "\n";
-                    dbgs() << "      Kind: " << Tcg.get().Kind << "\n";
+                    Tcg->dump(dbgs());
                 });
 
                 // If our value V got mapped to the return value,
