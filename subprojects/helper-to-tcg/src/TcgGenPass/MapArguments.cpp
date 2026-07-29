@@ -15,6 +15,7 @@
 //  along with this program; if not, see <http://www.gnu.org/licenses/>.
 //
 
+#include "DebugInfo.hpp"
 #include "ValueMapping.hpp"
 
 #include "Error.hpp"
@@ -44,25 +45,19 @@ static Expected<TcgV> mapIntegerArgument(TempAllocationData &TAD,
                                          const Argument *Arg,
                                          uint8_t Annotations) {
     auto *IntTy = cast<IntegerType>(Arg->getType());
-    const uint32_t LlvmSize = IntTy->getBitWidth();
-    if (LlvmSize > 64) {
-        return mkError("Bit widths > 64 are not supported: ", Arg);
+    auto Size = ValueSize::fromLlvmType(IntTy);
+    if (!Size) {
+        return Size.takeError();
     }
 
-    // If the value has an associated name from the debug information, use it
-    StringRef Name{};
-    if (auto It = DebugInfo.find(Arg); It != DebugInfo.end()) {
-        Name = It->second.VarName;
-    }
+    StringRef Name = getDebugVarName(DebugInfo, Arg);
 
-    const uint32_t TcgSize = llvmToTcgSize(LlvmSize);
     if ((Annotations & (uint8_t)ArgumentAnnotation::Immediate) != 0) {
-        auto Tcg = TcgV::makeImmediate(Name, TcgSize, LlvmSize);
+        auto Tcg = TcgV::makeImmediate(Name, *Size);
         return TAD.map(Arg, Tcg);
     } else {
-        auto Tcg = TcgV::makeTemp(TcgSize, LlvmSize, IrValue);
+        auto Tcg = TcgV::makeTemp(*Size, IrValue);
         Tcg.Name = Name;
-        Tcg.HasName = !Name.empty();
         return TAD.map(Arg, Tcg);
     }
 }
@@ -78,14 +73,12 @@ static Expected<TcgV> mapPointerArgument(TempAllocationData &TAD,
     }
 
     if ((Annotations & (uint8_t)ArgumentAnnotation::PtrToOffset) != 0) {
-        auto Tcg = TcgV::makeVector(0, 0, 1);
+        auto Tcg = TcgV::makeVector({});
         Tcg.Name = Name;
-        Tcg.HasName = !Name.empty();
         return TAD.map(Arg, Tcg);
     } else {
-        auto Tcg = TcgV::makeTemp(0, 0, IrPtr);
+        auto Tcg = TcgV::makeTemp({}, IrPtr);
         Tcg.Name = Name;
-        Tcg.HasName = !Name.empty();
         return TAD.map(Arg, Tcg);
     }
 }
