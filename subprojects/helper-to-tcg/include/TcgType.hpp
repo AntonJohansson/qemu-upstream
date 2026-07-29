@@ -17,98 +17,176 @@
 
 #pragma once
 
+#include "Error.hpp"
+#include "LlvmCompat.hpp"
+
+#include <llvm/ADT/ArrayRef.h>
 #include <llvm/ADT/StringRef.h>
+#include <llvm/IR/DerivedTypes.h>
 #include <llvm/Support/raw_ostream.h>
 
 #include <assert.h>
 #include <stdint.h>
 #include <string>
+#include <utility> // std::pair
 
-enum TcgVKind : uint8_t {
-    IrInvalid,
-    IrValue,
-    IrImmediate,
-    IrPtr,
-    IrPtrToOffset,
-    IrLabel,
+// Data representing allowed vector and value sizes.
+
+enum AllowedTcgSize : uint8_t {
+    T32 = 32,
+    T64 = 64,
 };
 
-#include <llvm/IR/Module.h>
+enum AllowedLlvmSize : uint8_t {
+    I1 = 1,
+    I8 = 8,
+    I16 = 16,
+    I32 = 32,
+    I64 = 64,
+};
+
+struct ValueSize {
+    AllowedTcgSize TcgBitWidth;
+    AllowedLlvmSize LlvmBitWidth;
+
+    static llvm::Expected<ValueSize> fromBitWidth(size_t BitWidth) {
+        ValueSize Ret{(BitWidth <= 32) ? T32 : T64, (AllowedLlvmSize)BitWidth};
+        // There's no runtime sanity checks that an enum is not just any integer
+        // value, so verify manually.
+        switch (Ret.LlvmBitWidth) {
+        case I1:
+        case I8:
+        case I16:
+        case I32:
+        case I64:
+            return Ret;
+        default:
+            return mkError("Invalid bit width");
+        }
+    }
+
+    static llvm::Expected<ValueSize> fromLlvmType(llvm::IntegerType *Ty) {
+        return fromBitWidth(Ty->getBitWidth());
+    }
+};
+
+struct VectorSize {
+    uint8_t ElementCount;
+    AllowedLlvmSize ElementBitWidth;
+
+    inline size_t bytes() const { return (ElementCount * ElementBitWidth) / 8; }
+
+    static llvm::Expected<VectorSize> fromLlvmType(llvm::VectorType *Ty) {
+        auto *IntTy = llvm::dyn_cast<llvm::IntegerType>(Ty->getElementType());
+        if (!IntTy) {
+            return mkError(
+                "Vectors of non-integer element type not supported!\n");
+        }
+
+        VectorSize Ret{
+            (uint8_t)compat::getVectorElementCount(Ty),
+            (AllowedLlvmSize)IntTy->getBitWidth(),
+        };
+
+        // There's no runtime sanity checks that an enum is not just any integer
+        // value, so verify manually.
+        switch (Ret.ElementBitWidth) {
+        case I64:
+        case I32:
+        case I16:
+        case I8:
+            return Ret;
+        case I1:
+        default:
+            return mkError("Invalid vector element size");
+        }
+    }
+};
+
+union TcgSize {
+    VectorSize Vec;
+    ValueSize Val;
+};
+
+// clang-format off
+enum TcgKind : uint8_t {
+    IrInvalid     = 1,
+    IrValue       = 2,  // TCGv_i*
+    IrImmediate   = 4,  // [u]int*_t
+    IrPtr         = 8,  // TCGv_ptr
+    IrPtrToOffset = 16, // intptr_t
+    IrLabel       = 32, // TCGv_label
+};
+// clang-format on
 
 struct TcgV {
     uint16_t Id = 0;
-    std::string Name = "";
-
-    uint32_t TcgSize = 0;
-    uint8_t LlvmSize = 0;
-    uint8_t VectorElementCount = 0;
-
-    TcgVKind Kind = IrInvalid;
-
+    TcgKind Kind = IrInvalid;
+    TcgSize Size;
     bool ConstantExpression = false;
-    bool HasName = false;
+    std::string Name = "";
 
     inline static uint16_t IdCounter = 0;
     static void resetId() { IdCounter = 0; }
     static uint16_t getId() { return IdCounter++; }
 
-    static TcgV makeVector(uint32_t VectorWidthBits, uint32_t ElementWidthBits,
-                           uint32_t ElementCount) {
-        return TcgV("", VectorWidthBits, ElementWidthBits, ElementCount,
-                    IrPtrToOffset);
+    inline ValueSize intSize() const {
+        assert(Kind == IrImmediate or Kind == IrValue);
+        return Size.Val;
     }
 
-    static TcgV makeImmediate(llvm::StringRef Name, uint32_t TcgWidth,
-                              uint32_t LlvmWidth) {
-        return TcgV(Name.str(), TcgWidth, LlvmWidth, 1, IrImmediate);
+    inline VectorSize vecSize() const {
+        assert(Kind == IrPtrToOffset);
+        return Size.Vec;
     }
 
-    static TcgV makeTemp(uint32_t TcgWidth, uint32_t LlvmWidth, TcgVKind Kind) {
-        return TcgV("", TcgWidth, LlvmWidth, 1, Kind);
+    // Return as `int` to reduce casts when printing and to ease comparisons.
+    inline int tcgBitWidth() const { return intSize().TcgBitWidth; }
+    inline int llvmBitWidth() const { return intSize().LlvmBitWidth; }
+
+    static TcgV makeVector(VectorSize Size) {
+        return TcgV({}, {.Vec = Size}, IrPtrToOffset);
+    }
+
+    static TcgV makeImmediate(llvm::StringRef Name, ValueSize Size) {
+        return TcgV(Name.str(), {.Val = Size}, IrImmediate);
+    }
+
+    static TcgV makeTemp(ValueSize Size, TcgKind Kind) {
+        return TcgV({}, {.Val = Size}, Kind);
     }
 
     static TcgV makeConstantExpression(llvm::StringRef Expression,
-                                       uint32_t TcgWidth, uint32_t LlvmWidth,
-                                       TcgVKind Kind) {
-        TcgV Tcg(Expression.str(), TcgWidth, LlvmWidth, 1, Kind);
+                                       ValueSize Size, TcgKind Kind) {
+        TcgV Tcg(Expression.str(), {.Val = Size}, Kind);
         Tcg.ConstantExpression = true;
         return Tcg;
     }
 
-    static TcgV makeLabel() { return TcgV("", 32, 32, 1, IrLabel); }
+    static TcgV makeLabel() { return TcgV("", {.Val = {T32, I32}}, IrLabel); }
 
     TcgV() = default;
 
-    TcgV(std::string Name, uint32_t TcgSize, uint32_t LlvmSize,
-         uint32_t VectorElementCount, TcgVKind Kind)
-        : Id(getId()), Name(Name), TcgSize(TcgSize), LlvmSize(LlvmSize),
-          VectorElementCount(VectorElementCount), Kind(Kind) {
-        assert(verifySize());
-    }
+    TcgV(std::string Name, TcgSize Size, TcgKind Kind)
+        : Id(getId()), Kind(Kind), Size(Size), Name(Name) {}
 
-    // We make the following assumptions about TcgSize and LLvmSize:
-    //   - TcgSize either 32- or 64-bit;
-    //   - LlvmSize either 1-,8-,16-,32-,64-,or 128-bit.
-    // We also assume that there are only these valid combinations of
-    // (TcgSize, LlvmSize):
-    //   - (64, 64) uint64_t
-    //   - (64, 1)  bool
-    //   - (32, 32) uint32_t
-    //   - (32, 16) uint16_t
-    //   - (32, 8)  uint8_t
-    //   - (32, 1)  bool
-    // So we try to fit the variables in the smallest possible TcgSize,
-    // with the exception of booleans which need to able to be 64-bit
-    // when dealing with conditions.
-    bool verifySize() {
-        return (LlvmSize == 1 || LlvmSize == 8 || LlvmSize == 16 ||
-                LlvmSize == 32 || LlvmSize == 64) &&
-               (LlvmSize <= TcgSize);
-    }
-
+    // Equality between two values it determined only by the assigned id,
+    // consider a 16- to 8-bit truncation:
+    //
+    //   %1 = trunc i8, i16 %0,
+    //
+    // which after identity mapping becomes
+    //
+    //   %1 = call i8 @IdentityMap.i16.i8(i16 %0).
+    //
+    // Identity mapping will copy the `TcgV` assigned to `%0` to `%1`, but `%1`
+    // will retain its `LlvmSize` needed to emit correctly sized operations down
+    // the line.  Despite differing in `LlvmSize` both `%0` and `%1` will be
+    // emitted as the same TCG value with type `TCGv_i32`.
     bool operator==(const TcgV &Other) const { return Other.Id == Id; }
     bool operator!=(const TcgV &Other) const { return !operator==(Other); }
 
+    // Print out struct fields, useful for debugging.
     inline void dump(llvm::raw_ostream &Out) const {
         Out << "TcgV " << Id;
         if (!Name.empty()) {
@@ -136,9 +214,15 @@ struct TcgV {
             Out << "IrLabel\n";
             break;
         }
-        Out << "  TcgSize: " << TcgSize << "\n";
-        Out << "  LlvmSize: " << (int)LlvmSize << "\n";
-        Out << "  VectorElementCount: " << (int)VectorElementCount << "\n";
+        if (Kind == IrPtrToOffset) {
+            Out << "  VectorElementCount: " << (int)Size.Vec.ElementCount
+                << "\n";
+            Out << "  VectorElementBitWidth: " << (int)Size.Vec.ElementBitWidth
+                << "\n";
+        } else {
+            Out << "  TcgSize: " << (int)Size.Val.TcgBitWidth << "\n";
+            Out << "  LlvmSize: " << (int)Size.Val.LlvmBitWidth << "\n";
+        }
         Out << "  ConstantExpression: " << ConstantExpression << "\n";
     }
 };
@@ -153,7 +237,8 @@ inline uint64_t llvmToTcgSize(uint64_t LlvmSize) {
     }
 }
 
-inline uint32_t vectorSizeInBytes(const TcgV &Vec) {
-    assert(Vec.Kind == IrPtrToOffset);
-    return Vec.LlvmSize * Vec.VectorElementCount / 8;
+inline void assertKinds(llvm::ArrayRef<std::pair<const TcgV, uint8_t>> Pairs) {
+    for (auto &[Tcg, Flag] : Pairs) {
+        assert(Tcg.Kind & Flag);
+    }
 }
