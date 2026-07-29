@@ -65,22 +65,23 @@ class TcgSizeAdapter {
   public:
     TcgSizeAdapter(TcgEmitter &TE, const TcgV Orig) : TE(TE), Orig(Orig) {}
 
-    const TcgV get(uint32_t Size) {
-        if (Orig.Kind == IrImmediate or (Orig.TcgSize == Size)) {
+    const TcgV get(ValueSize Size) {
+        const ValueSize OrigSize = Orig.intSize();
+        if (Orig.Kind == IrImmediate or
+            (OrigSize.TcgBitWidth == Size.TcgBitWidth)) {
             return Orig;
         } else if (Adapted.Kind == IrInvalid) {
-            initAdapted(Size);
+            initAdapted(Size.TcgBitWidth);
         }
         return Adapted;
     }
 
   private:
-    void initAdapted(uint32_t Size) {
+    void initAdapted(AllowedTcgSize Size) {
         assert(Adapted.Kind == IrInvalid);
-        assert((Size == 32 and Orig.TcgSize == 64) or
-               (Size == 64 and Orig.TcgSize == 32));
-
-        Adapted = TcgV::makeTemp(Size, Orig.LlvmSize, Orig.Kind);
+        const ValueSize OrigSize = Orig.intSize();
+        assert(OrigSize.TcgBitWidth != Size);
+        Adapted = TcgV::makeTemp({Size, OrigSize.LlvmBitWidth}, Orig.Kind);
         TE.defineNewTemp(Adapted);
         if (Size == 32) {
             TE.genExtrlI64I32(Adapted, Orig);
@@ -165,13 +166,14 @@ class Mapper {
     }
 };
 
-static void ensureSignBitIsSet(TcgEmitter &TE, const TcgV &T) {
-    if (T.LlvmSize == T.TcgSize or T.Kind != IrValue) {
+static void ensureSignBitIsSet(TcgEmitter &TE, const TcgV &Tcg) {
+    const ValueSize Size = Tcg.intSize();
+    if (Tcg.llvmBitWidth() == Tcg.tcgBitWidth() or Tcg.Kind != IrValue) {
         return;
     }
-    TE.genExtract(true, T, T, TcgV::makeImmediate("0", T.TcgSize, T.LlvmSize),
-                  TcgV::makeImmediate(Twine((int)T.LlvmSize).str(), T.TcgSize,
-                                      T.LlvmSize));
+    TE.genExtract(
+        true, Tcg, Tcg, TcgV::makeImmediate("0", Size),
+        TcgV::makeImmediate(Twine((int)Size.LlvmBitWidth).str(), Size));
 }
 
 static const TcgV mapCallReturnValue(Mapper &Mapper, CallInst *Call,
@@ -609,7 +611,7 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                        const SmallPtrSet<Function *, 16> HasTranslatedFunction,
                        const TempAllocationData &TAD, TcgEmitter &TE,
                        CEmitter &CE) {
-    Mapper Mapper(TE, TcgGlobals, *F->getParent(), TAD);
+    Mapper Mapper(TE, TAD);
     for (auto *BB : Blocks) {
         // Set label if not first basic block
         if (BB != &F->getEntryBlock()) {
@@ -656,7 +658,7 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                         Mapper.mapTcgLabel(Branch->getSuccessor(1));
 
                     // Jump if condition is != 0
-                    auto Zero = TcgV::makeImmediate("0", CCondition.TcgSize, 1);
+                    auto Zero = TcgV::makeImmediate("0", CCondition.intSize());
                     TE.genBrcond(CmpInst::Predicate::ICMP_NE, CCondition, Zero,
                                  True);
                     TE.genBr(False);
@@ -670,34 +672,24 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                 auto SExt = cast<SExtInst>(&I);
 
                 const TcgV Src = Mapper.defineValue(SExt->getOperand(0));
+                const TcgV Dst = Mapper.defineValue(&I);
                 if (Src.Kind == IrPtrToOffset) {
-                    const TcgV Res = Mapper.defineValue(&I);
-                    TE.genVecSext(Res.LlvmSize, Res, Src);
+                    TE.genVecSext(Dst.vecSize().ElementBitWidth, Dst, Src);
                 } else {
-                    const TcgV Res = Mapper.defineValue(&I);
-                    if (Res.LlvmSize < 32) {
+                    const ValueSize SrcSize = Src.intSize();
+                    const ValueSize DstSize = Dst.intSize();
+                    if (DstSize.LlvmBitWidth < 32) {
                         return mkError("sext to unsupported size: ", &I);
                     }
-                    if (Src.Kind == IrPtrToOffset) {
-                        return mkError("sext on vector type not supported: ",
-                                       &I);
-                    }
-                    if (Src.LlvmSize > 1 and Src.LlvmSize < 32) {
-                        // TODO: Here we are using the fact that we
-                        // support (16,64), (8,64). Also, move to TcgEmit
-                        auto FuncStr =
-                            Twine("tcg_gen_ext")
-                                .concat(std::to_string(Src.LlvmSize))
-                                .concat("s_i")
-                                .concat(std::to_string(Res.TcgSize))
-                                .str();
+                    if (SrcSize.LlvmBitWidth > 1 and
+                        SrcSize.LlvmBitWidth < 32) {
                         auto ASrc = TcgSizeAdapter(TE, Src);
-                        TE.emitCallTcg(FuncStr,
-                                       {Res, ASrc.get(Res.TcgSize)});
-                    } else if (Src.LlvmSize == 1 and Res.TcgSize == 32) {
-                        TE.genMov(Res, Src);
+                        TE.genExts(Dst, ASrc.get(DstSize));
+                    } else if (SrcSize.LlvmBitWidth == 1 and
+                               DstSize.TcgBitWidth == 32) {
+                        TE.genMov(Dst, Src);
                     } else {
-                        TE.genExtI32I64(Res, Src);
+                        TE.genExtI32I64(Dst, Src);
                     }
                 }
             } break;
@@ -705,33 +697,25 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                 auto ZExt = cast<ZExtInst>(&I);
 
                 const TcgV Src = Mapper.defineValue(ZExt->getOperand(0));
-                auto *DestTy = ZExt->getDestTy();
-                if (DestTy->isIntegerTy()) {
-                    const uint32_t ResLlvmSize =
-                        cast<IntegerType>(DestTy)->getIntegerBitWidth();
-                    const uint32_t ResTcgSize = llvmToTcgSize(ResLlvmSize);
-                    if (ResLlvmSize > 64) {
-                        return mkError("Invalid size: ", &I);
-                    }
-                    const uint32_t SrcLlvmSize = Src.LlvmSize;
-                    const uint32_t SrcTcgSize = Src.TcgSize;
-
-                    const TcgV Res = Mapper.defineValue(&I);
-                    if (SrcTcgSize == ResTcgSize) {
-                        TE.genMov(Res, Src);
-                    } else if (SrcTcgSize > Res.TcgSize and SrcLlvmSize == 1) {
+                const TcgV Dst = Mapper.defineValue(&I);
+                if (Dst.Kind == IrValue) {
+                    const ValueSize SrcSize = Src.intSize();
+                    const ValueSize DstSize = Dst.intSize();
+                    if (SrcSize.TcgBitWidth == DstSize.TcgBitWidth) {
+                        TE.genMov(Dst, Src);
+                    } else if (SrcSize.TcgBitWidth > DstSize.TcgBitWidth and
+                               SrcSize.LlvmBitWidth == 1) {
                         // Paradoxically we may need to emit an extract
                         // instruction for when a zero extension is requested.
                         // This is to account for the fact that "booleans" in
                         // tcg can be both 64- and 32-bit. So for instance zext
                         // i1 -> i32, here i1 may actually be 64-bit.
-                        TE.genExtrlI64I32(Res, Src);
+                        TE.genExtrlI64I32(Dst, Src);
                     } else {
-                        TE.genExtuI32I64(Res, Src);
+                        TE.genExtuI32I64(Dst, Src);
                     }
-                } else if (DestTy->isVectorTy()) {
-                    const TcgV Res = Mapper.defineValue(&I);
-                    TE.genVecZext(Res.LlvmSize, Res, Src);
+                } else if (Dst.Kind == IrPtrToOffset) {
+                    TE.genVecZext(Dst.vecSize().ElementBitWidth, Dst, Src);
                 } else {
                     return mkError("Invalid TcgSize!");
                 }
@@ -740,42 +724,38 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                 auto Trunc = cast<TruncInst>(&I);
 
                 const TcgV Src = Mapper.defineValue(Trunc->getOperand(0));
-                const TcgV Res = Mapper.defineValue(&I);
-                if (Res.Kind == IrValue) {
-                    if (Src.TcgSize == 64) {
-                        if (Res.LlvmSize == 32) {
+                const TcgV Dst = Mapper.defineValue(&I);
+                if (Dst.Kind == IrValue) {
+                    const ValueSize SrcSize = Src.intSize();
+                    const ValueSize DstSize = Dst.intSize();
+                    if (SrcSize.TcgBitWidth == 64) {
+                        if (DstSize.LlvmBitWidth == 32) {
                             // 64 -> 32
-                            TE.genExtrlI64I32(Res, Src);
+                            TE.genExtrlI64I32(Dst, Src);
                         } else {
                             // 64 -> 16,8,1
-                            auto Offset = TcgV::makeImmediate("0", Res.TcgSize,
-                                                              Res.LlvmSize);
-                            // TODO: ??
+                            // TODO:Simplify
+                            auto Offset = TcgV::makeImmediate("0", DstSize);
                             auto Size = TcgV::makeImmediate(
-                                Twine((int)Res.LlvmSize).str(), Res.TcgSize,
-                                Res.LlvmSize);
-                            auto Temp = TcgV::makeTemp(64, 64, IrValue);
+                                Twine((int)Dst.llvmBitWidth()).str(), DstSize);
+                            auto Temp = TcgV::makeTemp({T64, I64}, IrValue);
                             TE.defineNewTemp(Temp);
                             TE.genExtract(false, Temp, Src, Offset, Size);
-                            TE.genExtrlI64I32(Res, Temp);
+                            TE.genExtrlI64I32(Dst, Temp);
                         }
-                    } else if (Src.TcgSize == 32) {
+                    } else {
                         // 32 -> 16,8,1
                         // 16 -> 8,1
                         //  8 -> 1
-                        auto Offset =
-                            TcgV::makeImmediate("0", Res.TcgSize, Res.LlvmSize);
-                        auto Size =
-                            TcgV::makeImmediate(Twine((int)Res.LlvmSize).str(),
-                                                Res.TcgSize, Res.LlvmSize);
-                        TE.genExtract(false, Res, Src, Offset, Size);
-                    } else {
-                        return mkError("Invalid TcgSize!");
+                        auto Offset = TcgV::makeImmediate("0", DstSize);
+                        auto Size = TcgV::makeImmediate(
+                            Twine((int)Dst.llvmBitWidth()).str(), DstSize);
+                        TE.genExtract(false, Dst, Src, Offset, Size);
                     }
-                } else if (Res.Kind == IrPtrToOffset) {
-                    TE.genVecTrunc(Res.LlvmSize, Res, Src);
+                } else if (Dst.Kind == IrPtrToOffset) {
+                    TE.genVecTrunc(Dst.vecSize().ElementBitWidth, Dst, Src);
                 } else {
-                    return mkError("Invalid TcgSize!");
+                    abort();
                 }
             } break;
             case Instruction::Add:
@@ -835,8 +815,8 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                     TcgSizeAdapter AOp1(TE, TE.materialize(Op1));
                     TcgSizeAdapter AOp2(TE, TE.materialize(Op2));
 
-                    TE.genBinOp(Res, Bin->getOpcode(), AOp1.get(Res.TcgSize),
-                                AOp2.get(Res.TcgSize));
+                    TE.genBinOp(Res, Bin->getOpcode(), AOp1.get(Res.intSize()),
+                                AOp2.get(Res.intSize()));
                 } else if (Res.Kind == IrPtrToOffset) {
                     TE.genVecBinOp(Bin->getOpcode(), Res, Op1, Op2);
                 }
@@ -905,14 +885,14 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
 
                 if (F->isIntrinsic()) {
                     auto Args = getArgs();
-                    if (!translateIntrinsicCall(Tcg, Call, F, Args, Mapper)) {
+                    if (!translateIntrinsicCall(TE, Call, F, Args, Mapper)) {
                         return mkError("Unable to map intrinsic: ", Call);
                     }
                 } else if (PseudoInst PInst = getPseudoInstFromCall(Call);
                            PInst != InvalidPseudoInst) {
                     auto Args = getArgs();
                     const TcgV Ret = mapCallReturnValue(Mapper, Call);
-                    if (!translatePseudoInstCall(C, Tcg, Call, PInst, Mapper,
+                    if (!translatePseudoInstCall(CE, TE, Call, PInst, Mapper,
                                                  TcgGlobals, Ret, Args)) {
                         return mkError("Unable to map pseudo inst: ", Call);
                     }
@@ -935,7 +915,8 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                            Args[1].Kind == IrImmediate) {
                     const TcgV Ret = mapCallReturnValue(Mapper, Call);
                     TE.genExtract(true, Ret, Args[0],
-                                  TcgV::makeImmediate("0", 32, 32), Args[1]);
+                                  TcgV::makeImmediate("0", Ret.intSize()),
+                                  Args[1]);
                 } else if (StrippedName == "deposit32") {
                     auto Args = getArgs();
                     const TcgV Ret = mapCallReturnValue(Mapper, Call);
@@ -1017,7 +998,7 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
 
                 ICmpInst::Predicate LlvmPred = ICmp->getPredicate();
 
-                if (Op1..Kind == IrPtrToOffset) {
+                if (Op1.Kind == IrPtrToOffset) {
                     TE.genVecCmp(Res, LlvmPred, Op1, Op2);
                 } else {
                     auto IOp1 = TE.materialize(Op1);
@@ -1025,11 +1006,7 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                         ensureSignBitIsSet(TE, IOp1);
                         ensureSignBitIsSet(TE, Op2);
                     }
-                    if (Op2.Kind == IrImmediate) {
-                        TE.genSetcondI(LlvmPred, Res, IOp1, Op2);
-                    } else {
-                        TE.genSetcond(LlvmPred, Res, IOp1, Op2);
-                    }
+                    TE.genSetcond(LlvmPred, Res, IOp1, Op2);
                 }
             } break;
             case Instruction::Select: {
@@ -1053,22 +1030,22 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                     const TcgV MFalse = TE.materialize(False);
                     TE.genMov(Res, CE.ternary(Cond, MTrue, MFalse));
                 } else {
-                    const TcgV Zero = TcgV::makeImmediate("0", Res.TcgSize, 1);
+                    const TcgV Zero = TcgV::makeImmediate("0", Res.intSize());
                     TcgSizeAdapter ACond(TE, Cond);
                     TcgSizeAdapter ATrue(TE, True);
                     TcgSizeAdapter AFalse(TE, False);
                     if (True.Kind == IrImmediate or False.Kind == IrImmediate) {
-                        auto CTrue = TE.materialize(ATrue.get(Res.TcgSize));
-                        auto CFalse = TE.materialize(AFalse.get(Res.TcgSize));
-                        auto CCond = ACond.get(CTrue.TcgSize);
+                        auto CTrue = TE.materialize(ATrue.get(Res.intSize()));
+                        auto CFalse = TE.materialize(AFalse.get(Res.intSize()));
+                        auto CCond = ACond.get(CTrue.intSize());
 
                         TE.genMovcond(CmpInst::Predicate::ICMP_NE, Res, CCond,
                                       Zero, CTrue, CFalse);
                     } else {
                         TE.genMovcond(CmpInst::Predicate::ICMP_NE, Res,
-                                      ACond.get(Res.TcgSize), Zero,
-                                      ATrue.get(Res.TcgSize),
-                                      AFalse.get(Res.TcgSize));
+                                      ACond.get(Res.intSize()), Zero,
+                                      ATrue.get(Res.intSize()),
+                                      AFalse.get(Res.intSize()));
                     }
                 }
             } break;
@@ -1078,10 +1055,8 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                     break;
                 }
                 assert(TAD.hasReturnValue());
-                const TcgV Tcg = TAD.Map[Ret->getReturnValue()];
-                if (Tcg.Kind == IrImmediate) {
-                    TE.genMovI(TAD.ReturnValue, Tcg);
-                } else if ((TAD.flags & SkipReturnMov) == 0) {
+                const TcgV Tcg = TAD.Map.lookup(Ret->getReturnValue());
+                if ((TAD.flags & SkipReturnMov) == 0) {
                     TE.genMov(TAD.ReturnValue, Tcg);
                 }
             } break;
@@ -1093,11 +1068,12 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
 
                 switch (Ptr.Kind) {
                 case IrPtr: {
-                    TE.genHostLoad(Res, Ptr, 0);
+                    auto Zero = TcgV::makeImmediate("0", Res.intSize());
+                    TE.genHostLoad(Res, Ptr, Zero);
                 } break;
                 case IrImmediate: {
                     // Add pointer dereference to immediate address
-                    TE.genMovI(Res, CE.deref(Ptr, Res.LlvmSize, Res.TcgSize));
+                    TE.genMov(Res, CE.deref(Ptr, Res.intSize()));
                 } break;
                 case IrValue: {
                     TE.genMov(Res, Ptr);
@@ -1117,9 +1093,7 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                 if (Ptr.Kind == IrValue) {
                     // TODO: Is this path still needed?
                     switch (Val.Kind) {
-                    case IrImmediate: {
-                        TE.genMovI(Ptr, Val);
-                    } break;
+                    case IrImmediate:
                     case IrValue: {
                         TE.genMov(Ptr, Val);
                     } break;
@@ -1127,8 +1101,8 @@ Error mapTcgOperations(const Function *F, const LinearBlocks &Blocks,
                         return mkError("Store from unsupported TcgV type");
                     };
                 } else if (Ptr.Kind == IrPtr) {
-                    TE.genHostStore(Ptr, TE.materialize(Val), 0);
-                } else if (Mapped.Kind == IrPtrToOffset) {
+                    TE.genHostStore(Ptr, TE.materialize(Val));
+                } else if (Ptr.Kind == IrPtrToOffset) {
                     // Stores to IrPtrToOffset are ignored, they are an artifact
                     // of IrPtrToOffset arguments being pointers. Stores to
                     // results are instead taken care of by whatever instruction
