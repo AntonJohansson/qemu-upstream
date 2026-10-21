@@ -196,7 +196,7 @@ static Value *replaceGEPWithGlobalAccess(Module &M, Instruction *ParentInst,
     return cast<Value>(Call);
 }
 
-static bool transformGEP(Module &M, const TcgGlobalMap &TcgGlobals,
+static bool transformGEP(Module &M, const TcgGlobalMapTy &TcgGlobals,
                          GlobalAccessMap &GAMap,
                          const StringMap<size_t> &TypeIndexMap,
                          const DebugInfoMapTy &DebugInfo,
@@ -321,7 +321,7 @@ static GEPOperator *getGEPOperator(Instruction *I) {
     return nullptr;
 }
 
-void transformGEPs(Module &M, Function &F, const TcgGlobalMap &TcgGlobals,
+void transformGEPs(Module &M, Function &F, const TcgGlobalMapTy &TcgGlobals,
                    const StringMap<size_t> &TypeIndexMap,
                    const DebugInfoMapTy &DebugInfo) {
     SmallSet<Instruction *, 8> InstToErase;

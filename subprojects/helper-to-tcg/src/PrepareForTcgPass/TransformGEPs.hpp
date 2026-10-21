@@ -40,6 +40,6 @@
 //
 
 void transformGEPs(llvm::Module &M, llvm::Function &F,
-                   const TcgGlobalMap &TcgGlobals,
+                   const TcgGlobalMapTy &TcgGlobals,
                    const llvm::StringMap<size_t> &TypeIndexMap,
                    const DebugInfoMapTy &DebugInfo);
