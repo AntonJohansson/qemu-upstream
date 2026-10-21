@@ -151,7 +151,7 @@ Error propagateConstantExpressions(CEmitter &C, const Function &F,
                                    const LinearBlocks &Blocks,
                                    const AnnotationMapTy &AnnotationMap,
                                    const DebugInfoMapTy &DebugInfo,
-                                   const TcgGlobalMap &TcgGlobals,
+                                   const TcgGlobalMapTy &TcgGlobals,
                                    TempAllocationData &TAD) {
     SmallVector<Value *, 16> Worklist;
     for (BasicBlock *BB : Blocks) {
