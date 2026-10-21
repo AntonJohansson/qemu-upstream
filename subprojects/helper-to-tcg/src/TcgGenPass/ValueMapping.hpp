@@ -92,19 +92,19 @@ llvm::Error propagateConstantExpressions(CEmitter &C, const llvm::Function &F,
                                          const LinearBlocks &Blocks,
                                          const AnnotationMapTy &AnnotationMap,
                                          const DebugInfoMapTy &DebugInfo,
-                                         const TcgGlobalMap &TcgGlobals,
+                                         const TcgGlobalMapTy &TcgGlobals,
                                          TempAllocationData &TAD);
 // Defined in MapTemporaries.cpp
 llvm::Error allocateTemporaries(const llvm::Function &F,
                                 const LinearBlocks &Blocks,
                                 const AnnotationMapTy &AnnotationMap,
                                 const DebugInfoMapTy &DebugInfo, CEmitter &C,
-                                const TcgGlobalMap &TcgGlobal,
+                                const TcgGlobalMapTy &TcgGlobal,
                                 TempAllocationData &TAD);
 
 // Defined MapTcgOperations.cpp
 llvm::Error mapTcgOperations(
-    const LinearBlocks &Blocks, const TcgGlobalMap &TcgGlobals,
+    const LinearBlocks &Blocks, const TcgGlobalMapTy &TcgGlobals,
     const AnnotationMapTy &AnnotationMap,
     const llvm::SmallPtrSet<llvm::Function *, 16> &HasTranslatedFunction,
     const TempAllocationData &TAD, TcgEmitter &Tcg, CEmitter &C);
