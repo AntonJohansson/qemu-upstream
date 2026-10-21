@@ -907,6 +907,9 @@ Error mapTcgOperations(const LinearBlocks &Blocks,
                 auto *LlvmPtr = Load->getPointerOperand();
                 const TcgV Ptr = Mapper.defineValue(LlvmPtr);
                 const TcgV Res = Mapper.defineValue(Load);
+                if (Res.Kind == IrPtr) {
+                    return mkError("Pointer loads are not supported: ", Load);
+                }
 
                 switch (Ptr.Kind) {
                 case IrPtr: {
@@ -932,6 +935,9 @@ Error mapTcgOperations(const LinearBlocks &Blocks,
                 auto *LlvmPtr = Store->getPointerOperand();
                 const TcgV Val = Mapper.defineValue(Store->getValueOperand());
                 const TcgV Ptr = Mapper.defineValue(LlvmPtr);
+                if (Val.Kind == IrPtr) {
+                    return mkError("Pointer stores are not supported: ", Store);
+                }
                 if (Ptr.Kind == IrValue) {
                     // TODO: Is this path still needed?
                     switch (Val.Kind) {
