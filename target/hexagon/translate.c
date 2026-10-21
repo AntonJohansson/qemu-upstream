@@ -1463,15 +1463,14 @@ cpu_tcg_mapping tcg_global_mappings[] = {
 
     /* Misc */
     CPU_TCG_MAP(CPUHexagonState, hex_new_value_usr,  new_value_usr),
-    CPU_TCG_MAP(CPUHexagonState, hex_next_PC,        next_PC),
     CPU_TCG_MAP(CPUHexagonState, hex_slot_cancelled, slot_cancelled),
     CPU_TCG_MAP(CPUHexagonState, hex_llsc_addr,      llsc_addr),
     CPU_TCG_MAP(CPUHexagonState, hex_llsc_val,       llsc_val),
     CPU_TCG_MAP(CPUHexagonState, hex_llsc_val_i64,   llsc_val_i64),
+    CPU_TCG_MAP(CPUHexagonState, hex_cause_code,     cause_code),
 
 #ifndef CONFIG_USER_ONLY
-    CPU_TCG_MAP(CPUHexagonState, hex_cause_code, cause_code),
-    CPU_TCG_MAP(CPUHexagonState, hex_cycle_count, t_cycle_count),
+    CPU_TCG_MAP(CPUHexagonState, hex_imprecise_exception, imprecise_exception),
     CPU_TCG_MAP_ARRAY(CPUHexagonState, hex_greg, greg, hexagon_gregnames),
     CPU_TCG_MAP_ARRAY(CPUHexagonState, hex_t_sreg, t_sreg, hexagon_sregnames),
 #endif
@@ -1512,6 +1511,11 @@ void hexagon_translate_init(void)
     int i;
 
     opcode_init();
+
+#ifndef CONFIG_USER_ONLY
+    hex_hvx_ptr = tcg_global_mem_new_ptr(tcg_env,
+        offsetof(CPUHexagonState, hvx), "hvx");
+#endif
 
     for (i = 0; i < VSTORES_MAX; i++) {
         snprintf(vstore_addr_names[i], NAME_LEN, "vstore_addr_%d", i);
