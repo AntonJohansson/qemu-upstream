@@ -19,6 +19,7 @@
 #include "LlvmCompat.hpp"
 #include "MapAnnotationAnalysis.hpp"
 #include "MapDebugInfoAnalysis.hpp"
+#include "MapTcgGlobalAnalysis.hpp"
 #include "PrepareForOptPass.hpp"
 #include "PrepareForTcgPass.hpp"
 
@@ -177,6 +178,7 @@ int main(int argc, char **argv) {
 
     MAM.registerPass([] { return MapAnnotationAnalysis(); });
     MAM.registerPass([] { return MapDebugInfoAnalysis(); });
+    MAM.registerPass([] { return MapTcgGlobalAnalysis(); });
 
     // Register other default LLVM Analyses
     PB.registerFunctionAnalyses(FAM);
@@ -233,8 +235,7 @@ int main(int argc, char **argv) {
     // easily to TCG.
     //
 
-    TcgGlobalMap TcgGlobals;
-    MPM.addPass(PrepareForTcgPass(TcgGlobals));
+    MPM.addPass(PrepareForTcgPass());
     MPM.addPass(VerifierPass());
     {
         FunctionPassManager FPM;

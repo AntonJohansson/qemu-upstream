@@ -1,5 +1,3 @@
-#pragma once
-
 //
 //  Copyright(c) 2026 rev.ng Labs Srl. All Rights Reserved.
 //
@@ -17,9 +15,13 @@
 //  along with this program; if not, see <http://www.gnu.org/licenses/>.
 //
 
+#pragma once
+
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/ADT/StringMap.h>
 #include <llvm/ADT/StringRef.h>
+#include <llvm/IR/PassManager.h>
 #include <stdint.h>
 
 // `TcgGlobal` describes a field in a struct which has a mapping to a TCG
@@ -34,7 +36,22 @@ struct TcgGlobal {
     uint64_t Stride;
 };
 
-// Array of maps between offsets into a mapped struct to the resulting global
-// type, outer array is indexed by the base struct type to handle multiple
-// struct-to-global mappings.
-using TcgGlobalMap = llvm::SmallVector<llvm::DenseMap<uint32_t, TcgGlobal>, 1>;
+class MapTcgGlobalAnalysis : public llvm::AnalysisInfoMixin<MapTcgGlobalAnalysis> {
+    friend llvm::AnalysisInfoMixin<MapTcgGlobalAnalysis>;
+    static llvm::AnalysisKey Key;
+
+  public:
+    struct Result {
+        // Array of maps between offsets into a mapped struct to the resulting global
+        // type, outer array is indexed by the base struct type to handle multiple
+        // struct-to-global mappings.
+        using Map = llvm::SmallVector<llvm::DenseMap<uint32_t, TcgGlobal>, 1>;
+
+        Map Globals;
+        llvm::StringMap<size_t> TypeIndexMap;
+    };
+
+    Result run(llvm::Module &M, llvm::ModuleAnalysisManager &MAM);
+};
+
+using TcgGlobalMapTy = MapTcgGlobalAnalysis::Result::Map;
