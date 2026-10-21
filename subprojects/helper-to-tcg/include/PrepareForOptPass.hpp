@@ -17,7 +17,6 @@
 
 #pragma once
 
-#include "DebugInfo.hpp"
 #include <llvm/IR/PassManager.h>
 
 //
@@ -27,11 +26,7 @@
 //
 
 class PrepareForOptPass : public llvm::PassInfoMixin<PrepareForOptPass> {
-    DebugInfoMapTy &ResultDebugInfo;
-
 public:
-    explicit PrepareForOptPass(DebugInfoMapTy &ResultDebugInfo)
-        : ResultDebugInfo(ResultDebugInfo) {}
     llvm::PreservedAnalyses run(llvm::Module &M,
                                 llvm::ModuleAnalysisManager &MAM);
 };
