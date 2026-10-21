@@ -20,6 +20,8 @@
 #include "MapDebugInfoAnalysis.hpp"
 #include "Error.hpp"
 #include "LinearizeBlocks.hpp"
+#include "MapAnnotationAnalysis.hpp"
+#include "MapTcgGlobalAnalysis.hpp"
 #include "TcgEmit.hpp"
 #include "TcgType.hpp"
 #include "ValueMapping.hpp"
@@ -232,6 +234,10 @@ translateFunction(Module &M, FunctionAnalysisManager &FAM, Function *F,
 }
 
 PreservedAnalyses TcgGenPass::run(Module &M, ModuleAnalysisManager &MAM) {
+    const auto &Annotations =
+        MAM.getResult<MapAnnotationAnalysis>(M).Annotations;
+    const auto &DebugInfo = MAM.getResult<MapDebugInfoAnalysis>(M);
+    const auto &TcgGlobals = MAM.getResult<MapTcgGlobalAnalysis>(M).Globals;
     auto &CG = MAM.getResult<CallGraphAnalysis>(M);
     auto &FAM =
         MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager();

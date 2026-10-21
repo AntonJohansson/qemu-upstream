@@ -389,8 +389,7 @@ int main(int argc, char **argv) {
     assert(!EC);
 
     MPM.addPass(TcgGenPass(OutSource.os(), OutHeader.os(), OutHelpers.os(),
-                           OutEnabled.os(), OutputHeaderFile, Annotations,
-                           DebugInfo, TcgGlobals, VL));
+                           OutEnabled.os(), OutputHeaderFile, VL));
 
     MPM.run(*M.get(), MAM);
 
