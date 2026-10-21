@@ -393,7 +393,7 @@ static void removeDefinedVariable(TempAllocationData &TAD,
 Error allocateTemporaries(const Function &F, const LinearBlocks &Blocks,
                           const AnnotationMapTy &Annotations,
                           const DebugInfoMapTy &DebugInfo, CEmitter &C,
-                          const TcgGlobalMap &TcgGlobals,
+                          const TcgGlobalMapTy &TcgGlobals,
                           TempAllocationData &TAD) {
     FreeListVector FreeList;
 
