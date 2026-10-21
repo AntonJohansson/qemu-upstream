@@ -52,8 +52,8 @@ class DebugInfoMapTy {
     // Helper to get the variable name from debug info associated with a particular
     // value, or default construct an empty name.
     llvm::StringRef getVarName(const llvm::Value *V) const {
-        auto It = DM.find(V);
-        if (It != DM.end()) {
+        auto It = find(V);
+        if (It != end()) {
             return It->second.VarName;
         }
         return {};
