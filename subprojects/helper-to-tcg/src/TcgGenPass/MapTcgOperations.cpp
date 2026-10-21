@@ -232,7 +232,7 @@ static Instruction::BinaryOps mapPseudoInstToOpcode(PseudoInst Inst) {
 static bool translatePseudoInstCall(CEmitter &CE, TcgEmitter &TE,
                                     CallInst *Call, PseudoInst PInst,
                                     Mapper &Mapper,
-                                    const TcgGlobalMap &TcgGlobals,
+                                    const TcgGlobalMapTy &TcgGlobals,
                                     const TcgV &Ret,
                                     ArrayRef<TcgV> Args) {
     switch (PInst) {
@@ -467,7 +467,7 @@ static bool translateIntrinsicCall(TcgEmitter &TE, CallInst *Call, Function *F,
 }
 
 static Error
-translateCall(const TcgGlobalMap &TcgGlobals,
+translateCall(const TcgGlobalMapTy &TcgGlobals,
               const AnnotationMapTy &AnnotationMap,
               const SmallPtrSet<Function *, 16> &HasTranslatedFunction,
               TcgEmitter &TE, CEmitter &CE, Mapper &Mapper, CallInst *Call) {
@@ -619,7 +619,7 @@ translateCall(const TcgGlobalMap &TcgGlobals,
 }
 
 Error mapTcgOperations(const LinearBlocks &Blocks,
-                       const TcgGlobalMap &TcgGlobals,
+                       const TcgGlobalMapTy &TcgGlobals,
                        const AnnotationMapTy &AnnotationMap,
                        const SmallPtrSet<Function *, 16> &HasTranslatedFunction,
                        const TempAllocationData &TAD, TcgEmitter &TE,
