@@ -701,7 +701,11 @@ static void convertQemuLoadStoreToPseudoInst(Module &M, CallInst *Call,
             }
 
             IRBuilder<> Builder(Call);
-            Value *AddrOp = Call->getArgOperand(1);
+            // QEMU's generic MMU accessors take a 64-bit vaddr even for
+            // 32-bit targets. TCG memory operations use the guest address
+            // width, rather than the accessor's C parameter width.
+            Value *AddrOp = Builder.CreateZExtOrTrunc(
+                Call->getArgOperand(1), Builder.getIntNTy(GuestPtrSize));
             IntegerType *FlagTy = Builder.getInt8Ty();
             Value *SizeOp = ConstantInt::get(FlagTy, Size);
             Value *EndianOp = ConstantInt::get(FlagTy, Endianness);

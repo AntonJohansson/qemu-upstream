@@ -31,7 +31,7 @@
 
 using namespace llvm;
 
-static void removeFunctionsWithLoops(Module &M, ModuleAnalysisManager &MAM) {
+static void removeUnsupportedFunctions(Module &M, ModuleAnalysisManager &MAM) {
     // Iterate over all Strongly Connected Components (SCCs), a SCC implies
     // the existence of loops if:
     //   - it has more than one node, or;
@@ -40,6 +40,15 @@ static void removeFunctionsWithLoops(Module &M, ModuleAnalysisManager &MAM) {
     for (Function &F : M) {
         if (F.isDeclaration()) {
             continue;
+        }
+        // The canonicalizer and TCG backend require direct callees. Keep
+        // helpers containing indirect calls on QEMU's normal helper path.
+        for (Instruction &I : instructions(F)) {
+            auto *Call = dyn_cast<CallBase>(&I);
+            if (Call && !Call->getCalledFunction()) {
+                FunctionsToRemove.insert(&F);
+                break;
+            }
         }
         for (auto It = scc_begin(&F); !It.isAtEnd(); ++It) {
             if (It.hasCycle()) {
@@ -74,7 +83,7 @@ inline void demotePhis(Function &F) {
 
 PreservedAnalyses PrepareForTcgPass::run(Module &M,
                                          ModuleAnalysisManager &MAM) {
-    removeFunctionsWithLoops(M, MAM);
+    removeUnsupportedFunctions(M, MAM);
     for (Function &F : M) {
         demotePhis(F);
     }
