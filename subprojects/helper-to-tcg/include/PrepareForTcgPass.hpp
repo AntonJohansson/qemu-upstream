@@ -17,15 +17,10 @@
 
 #pragma once
 
-#include "MapDebugInfoAnalysis.hpp"
 #include <llvm/IR/PassManager.h>
 
 class PrepareForTcgPass : public llvm::PassInfoMixin<PrepareForTcgPass> {
-    const DebugInfoMapTy &DebugInfo;
-
 public:
-    explicit PrepareForTcgPass(const DebugInfoMapTy &DebugInfo)
-        : DebugInfo(DebugInfo) {}
     llvm::PreservedAnalyses run(llvm::Module &M,
                                 llvm::ModuleAnalysisManager &MAM);
 };
