@@ -45,6 +45,11 @@ def gen_helper_function(f, tag, tagregs, tagimms):
     for arg in helper_args:
         declared.append(arg.func_arg)
 
+    # System emulation stores HVX registers in a separate context. The
+    # ptr-to-offset annotation requires offsets relative to tcg_env.
+    if hex_common.is_hvx_insn(tag):
+        f.write("#ifdef CONFIG_USER_ONLY\n")
+
     ## Specify that helpers should be translated by helper-to-tcg
     f.write(f'QEMU_ANNOTATE("helper-to-tcg")\n')
     ## Specify which arguments to the helper function should be treated as
@@ -57,6 +62,9 @@ def gen_helper_function(f, tag, tagregs, tagimms):
     if len(hvx_inds) > 0:
         hvx_inds_str = ','.join(str(i) for i in hvx_inds)
         f.write(f'QEMU_ANNOTATE("ptr-to-offset: {hvx_inds_str}")\n')
+
+    if hex_common.is_hvx_insn(tag):
+        f.write("#endif\n")
 
     arguments = ", ".join(declared)
     f.write(f"{ret_type} HELPER({tag})({arguments})\n")
