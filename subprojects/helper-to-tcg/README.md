@@ -9,9 +9,11 @@ LLVM IR -> | PrepareForOpt | -> | -Oz | -> | PrepareForTcg | -> | TcgGenPass | -
            +---------------+    +-----+    +---------------+    +------------+
 ```
 where the custom passes performs:
-* `PrepareForOpt` - Early information gathering and culling pass. Removes unneeded functions, maps function annotations, gathers debuginfo data, demangles function names, etc.;
+* `PrepareForOpt` - Early culling and simplification pass. Removes unneeded functions, demangles function names, and adjusts attributes for optimization;
 * `PrepareForTcg` - Post-optimization pass that tries to get the IR as close to TCG as possible, goal is to take complexity away from the backend;
 * `TcgGenPass` - Backend pass that propagates constants, allocates TCG variables to LLVM values, and emits final TCG C code.
+
+The passes obtain shared information through three module analyses: `MapAnnotationAnalysis`, `MapDebugInfoAnalysis`, and `MapTcgGlobalAnalysis`.  Annotations and debug information are captured before optimization and retained throughout translation. The debug map follows LLVM value replacements and deletions; its base type names are needed to identify pointers to structs mapped to TCG globals, and its variable names improve the generated code. TCG global mappings are collected after optimization, when `PrepareForTcg` requests them.
 
 As for LLVM optimization, `-Oz` strikes a good balance between unrolling and vectorization, from testing. More aggressive optimization levels would often unroll loops over compacting it with loop vectorization.
 
