@@ -17,6 +17,7 @@
 
 #include "CmdLineOptions.hpp"
 #include "LlvmCompat.hpp"
+#include "MapAnnotationAnalysis.hpp"
 #include "PrepareForOptPass.hpp"
 
 #if LLVM_VERSION_MAJOR == 15
@@ -158,6 +159,8 @@ int main(int argc, char **argv) {
             });
     });
 
+    MAM.registerPass([] { return MapAnnotationAnalysis(); });
+
     // Register other default LLVM Analyses
     PB.registerFunctionAnalyses(FAM);
     PB.registerModuleAnalyses(MAM);
@@ -184,11 +187,7 @@ int main(int argc, char **argv) {
         MPM.addPass(createModuleToFunctionPassAdaptor(std::move(FPM)));
     }
 
-    // TODO: Get pass results via dependencies instead? Adds more boiler-plate
-    // but is correlct in LLVM-terms.
-
-    AnnotationMapTy Annotations;
-    MPM.addPass(PrepareForOptPass(Annotations));
+    MPM.addPass(PrepareForOptPass());
 
     {
         FunctionPassManager FPM;

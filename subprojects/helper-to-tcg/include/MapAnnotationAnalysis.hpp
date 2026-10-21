@@ -19,6 +19,7 @@
 
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/IR/PassManager.h>
 #include <llvm/Support/Format.h>
 #include <llvm/Support/raw_ostream.h>
 #include <stdint.h>
@@ -100,6 +101,25 @@ class Annotations {
 
 // Mapping from functions to annotations, this is the main structure to be used
 // by other parts of the codebase when referencing annotations, filled out by
-// `PrepareForOptPass`.
+// `MapAnnotationAnalysis`.
 static_assert(sizeof(Annotations) <= 64);
 using AnnotationMapTy = llvm::DenseMap<llvm::Function *, Annotations>;
+
+class MapAnnotationAnalysis
+    : public llvm::AnalysisInfoMixin<MapAnnotationAnalysis> {
+    friend llvm::AnalysisInfoMixin<MapAnnotationAnalysis>;
+    static llvm::AnalysisKey Key;
+
+  public:
+    struct Result {
+        AnnotationMapTy Annotations;
+
+	// Make sure our mapped data persist across invalidations.
+        bool invalidate(llvm::Module &, const llvm::PreservedAnalyses &,
+                        llvm::ModuleAnalysisManager::Invalidator &) {
+            return false;
+        }
+    };
+
+    Result run(llvm::Module &M, llvm::ModuleAnalysisManager &MAM);
+};

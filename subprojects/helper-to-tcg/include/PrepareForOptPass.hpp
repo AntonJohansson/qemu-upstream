@@ -17,23 +17,16 @@
 
 #pragma once
 
-#include "FunctionAnnotation.hpp"
 #include <llvm/IR/PassManager.h>
 
 //
 // PrepareForOptPass
 //
-// Pass that performs either early information collection or basic culling of
-// the input module. simplify the module, or to allow for further optimization.
+// Cull unneeded functions and simplify the input module for optimization.
 //
 
 class PrepareForOptPass : public llvm::PassInfoMixin<PrepareForOptPass> {
-    AnnotationMapTy &ResultAnnotations;
 public:
-    PrepareForOptPass(AnnotationMapTy &ResultAnnotations)
-        : ResultAnnotations(ResultAnnotations)
-    {
-    }
     llvm::PreservedAnalyses run(llvm::Module &M,
                                 llvm::ModuleAnalysisManager &MAM);
 };
