@@ -54,7 +54,7 @@ struct TranslatedFunction {
 
 static Expected<TranslatedFunction>
 translateFunction(Module &M, FunctionAnalysisManager &FAM, Function *F,
-                  const TcgGlobalMap &TcgGlobals,
+                  const TcgGlobalMapTy &TcgGlobals,
                   const AnnotationMapTy &Annotations,
                   const DebugInfoMapTy &DebugInfo,
                   const SmallPtrSet<Function *, 16> HasTranslatedFunction) {
