@@ -22,6 +22,7 @@
 #include "MapTcgGlobalAnalysis.hpp"
 #include "PrepareForOptPass.hpp"
 #include "PrepareForTcgPass.hpp"
+#include "TcgGenPass.hpp"
 #include "VectorLayout.hpp"
 
 #include <llvm/Analysis/AliasAnalysis.h>
@@ -45,6 +46,7 @@
 #include <llvm/Support/MathExtras.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/TargetSelect.h>
+#include <llvm/Support/ToolOutputFile.h>
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/TargetParser/Triple.h>
 #include <llvm/Transforms/Scalar/DCE.h>
@@ -266,6 +268,15 @@ int main(int argc, char **argv) {
         FPM.addPass(DCEPass());
         MPM.addPass(createModuleToFunctionPassAdaptor(std::move(FPM)));
     }
+
+    //
+    // Finally we run a backend pass that converts from LLVM IR to TCG,
+    // and emits the final code.
+    //
+
+    MPM.addPass(TcgGenPass(VL));
+
+    MPM.run(*M.get(), MAM);
 
     return 0;
 }
