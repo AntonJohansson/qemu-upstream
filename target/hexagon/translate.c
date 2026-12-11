@@ -1686,14 +1686,14 @@ static void hexagon_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
     switch (ctx->base.is_jmp) {
     case DISAS_TOO_MANY:
         gen_exec_counters(ctx);
-        tcg_gen_movi_tl(hex_gpr[HEX_REG_PC], ctx->base.pc_next);
 #ifndef CONFIG_USER_ONLY
         if (ctx->ss_active) {
+            tcg_gen_movi_tl(hex_gpr[HEX_REG_PC], ctx->base.pc_next);
             gen_singlestep_exception(ctx);
             break;
         }
 #endif
-        tcg_gen_exit_tb(NULL, 0);
+        gen_goto_tb(ctx, 0, ctx->base.pc_next, true);
         break;
     case DISAS_NORETURN:
         break;
